@@ -122,6 +122,9 @@ pub struct FoliokeyApp {
     show_help: bool,
     open_dialog: bool,
     suppress_next_text: bool,
+    held_key: Option<egui::Key>,
+    held_cmd: Option<Command>,
+    held_first_frame: bool,
     last_save: Instant,
 }
 
@@ -156,6 +159,9 @@ impl FoliokeyApp {
             show_help: false,
             open_dialog: false,
             suppress_next_text: false,
+            held_key: None,
+            held_cmd: None,
+            held_first_frame: false,
             last_save: Instant::now(),
         };
         if let Some(recent) = app.db.recent(1)?.into_iter().next() {
@@ -311,6 +317,60 @@ impl FoliokeyApp {
         Ok(())
     }
 
+    fn clear_held(&mut self) {
+        self.held_key = None;
+        self.held_cmd = None;
+        self.held_first_frame = false;
+    }
+
+    fn repeatable_movement(cmd: Command) -> bool {
+        matches!(
+            cmd,
+            Command::ScrollDown
+                | Command::ScrollUp
+                | Command::ScreenDown
+                | Command::ScreenUp
+                | Command::ScrollLeft
+                | Command::ScrollRight
+        )
+    }
+
+    fn apply_held_input(&mut self, ctx: &egui::Context) {
+        if self.prompt.is_some() || self.selector.is_some() || !self.keymap.pending().is_empty() {
+            self.clear_held();
+            return;
+        }
+        let Some(key) = self.held_key else { return };
+        let Some(cmd) = self.held_cmd else { return };
+        if !ctx.input(|input| input.key_down(key)) {
+            self.clear_held();
+            return;
+        }
+        // The initial tap was already applied by the keymap; subsequent frames
+        // give smooth continuous scrolling without relying on OS key repeat.
+        if self.held_first_frame {
+            self.held_first_frame = false;
+            return;
+        }
+        let dt = ctx.input(|input| input.stable_dt);
+        self.apply_held_movement(cmd, dt);
+        ctx.request_repaint();
+    }
+
+    fn apply_held_movement(&mut self, cmd: Command, dt: f32) {
+        let dt = dt.min(0.1);
+        match cmd {
+            Command::ScrollDown => self.offset_y += 900.0 * dt,
+            Command::ScrollUp => self.offset_y -= 900.0 * dt,
+            Command::ScreenDown => self.offset_y += self.viewport.y * 5.5 * dt,
+            Command::ScreenUp => self.offset_y -= self.viewport.y * 5.5 * dt,
+            Command::ScrollLeft => self.offset_x += 520.0 * dt,
+            Command::ScrollRight => self.offset_x -= 520.0 * dt,
+            _ => return,
+        }
+        self.clamp_scroll();
+    }
+
     fn persist(&mut self) {
         if let (Some(id), Some(_)) = (self.doc_id, &self.doc) {
             if let Err(e) = self.db.save_position(
@@ -338,11 +398,23 @@ impl FoliokeyApp {
                 match event {
                     egui::Event::Key {
                         key,
+                        pressed: false,
+                        ..
+                    } => {
+                        if self.held_key == Some(*key) {
+                            self.clear_held();
+                        }
+                    }
+                    egui::Event::Key {
+                        key,
                         pressed: true,
                         repeat: false,
                         modifiers,
                         ..
                     } => {
+                        if self.held_key.is_some() && self.held_key != Some(*key) {
+                            self.clear_held();
+                        }
                         self.handle_key(*key, *modifiers, &mut open_dialog, &mut quit);
                     }
                     egui::Event::Text(text) => {
@@ -402,6 +474,10 @@ impl FoliokeyApp {
     ) {
         use egui::Key;
 
+        if self.prompt.is_some() || self.selector.is_some() {
+            self.clear_held();
+        }
+
         if self.prompt.is_some() {
             match key {
                 Key::Escape => self.prompt = None,
@@ -452,6 +528,11 @@ impl FoliokeyApp {
             {
                 self.count = 0;
                 self.execute(cmd, n, open_dialog, quit);
+                if Self::repeatable_movement(cmd) {
+                    self.held_key = Some(key);
+                    self.held_cmd = Some(cmd);
+                    self.held_first_frame = true;
+                }
             } else if self.keymap.pending().is_empty() {
                 self.count = 0;
             }
@@ -471,6 +552,7 @@ impl FoliokeyApp {
                 self.keymap.reset();
                 self.count = 0;
                 self.selection = None;
+                self.clear_held();
             }
             _ => {
                 if let Some((cmd, n)) = self
@@ -479,6 +561,11 @@ impl FoliokeyApp {
                 {
                     self.count = 0;
                     self.execute(cmd, n, open_dialog, quit);
+                    if Self::repeatable_movement(cmd) {
+                        self.held_key = Some(key);
+                        self.held_cmd = Some(cmd);
+                        self.held_first_frame = true;
+                    }
                 } else if self.keymap.pending().is_empty() {
                     self.count = 0;
                 } else {
@@ -982,6 +1069,7 @@ impl FoliokeyApp {
     pub fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
+        self.apply_held_input(&ctx);
         if self.open_dialog {
             self.open_dialog = false;
             if let Some(path) = rfd::FileDialog::new()

@@ -49,6 +49,10 @@ pub fn ensure_keymap() -> Result<()> {
         if !bound("q") && !text.contains("foliokey: plain q quit") {
             additions.push("quit                q");
         }
+        if !bound("+") && !bound("<S-=>") && !text.contains("foliokey: plus zoom") {
+            additions.push("zoom_in             +");
+            additions.push("zoom_in             <S-=>");
+        }
         if !additions.is_empty() {
             let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
             writeln!(f, "\n# foliokey: added default bindings")?;

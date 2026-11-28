@@ -25,7 +25,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `<space>` / `<S-space>` | Screen down / up |
 | `<pagedown>` / `<pageup>` | Next / previous page |
 | `n` / `N` | Next / previous search result |
-| `=` / `-` | Zoom in / out |
+| `+` / `=` / `-` | Zoom in / out |
 | `<f9>` | Fit page to window width |
 | `o` / `O` | Open file / recent documents |
 | `/` | Search |

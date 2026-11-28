@@ -329,6 +329,11 @@ mod tests {
 
         let q = stroke(Key::Q, false, false);
         assert_eq!(map.handle(q, 0), Some((Command::Quit, 1)));
+
+        let plus = stroke(Key::Plus, false, false);
+        let shift_equal = stroke(Key::Equals, false, true);
+        assert_eq!(map.handle(plus, 0), Some((Command::ZoomIn, 1)));
+        assert_eq!(map.handle(shift_equal, 0), Some((Command::ZoomIn, 1)));
     }
 
     #[test]
