@@ -51,7 +51,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
     ("open_document", "o · pick a PDF", Command::OpenDocument),
     ("open_recent", "O · recent documents", Command::OpenRecent),
-    ("print", "<C-p> · print via CUPS", Command::Print),
+    ("print", "<C-p> · print dialog", Command::Print),
     (
         "open_keys_config",
         "palette only · edit keys.config",
@@ -111,13 +111,46 @@ enum PromptKind {
     SetMark,
     GotoMark,
     Highlight,
-    Print,
 }
 
 struct Prompt {
     kind: PromptKind,
     label: &'static str,
     text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintRangeMode {
+    All,
+    Current,
+    Range,
+}
+
+#[derive(Clone, Debug)]
+struct PrintDialog {
+    open: bool,
+    printers: Vec<String>,
+    selected: usize,
+    default_printer: Option<String>,
+    mode: PrintRangeMode,
+    range: String,
+    copies: u32,
+    error: Option<String>,
+}
+
+impl Default for PrintDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            printers: Vec::new(),
+            selected: 0,
+            default_printer: None,
+            mode: PrintRangeMode::All,
+            range: String::new(),
+            copies: 1,
+            error: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +241,7 @@ pub struct FoliokeyApp {
     count: usize,
     prompt: Option<Prompt>,
     selector: Option<Selector>,
+    print_dialog: PrintDialog,
     search: SearchState,
     highlights: Vec<Highlight>,
     marks: Vec<Mark>,
@@ -254,6 +288,7 @@ impl FoliokeyApp {
             count: 0,
             prompt: None,
             selector: None,
+            print_dialog: PrintDialog::default(),
             search: SearchState::default(),
             highlights: Vec::new(),
             marks: Vec::new(),
@@ -750,6 +785,16 @@ impl FoliokeyApp {
     ) {
         use egui::Key;
 
+        if self.print_dialog.open {
+            self.clear_held();
+            match key {
+                Key::Escape => self.print_dialog.open = false,
+                Key::Enter => self.submit_print_dialog(),
+                _ => {}
+            }
+            return;
+        }
+
         if self.prompt.is_some() || self.selector.is_some() {
             self.clear_held();
         }
@@ -865,11 +910,7 @@ impl FoliokeyApp {
                     self.status = "no document open".to_string();
                 } else {
                     self.suppress_next_text = true;
-                    self.prompt = Some(Prompt {
-                        kind: PromptKind::Print,
-                        label: "print: [@printer] [pages] [copies]",
-                        text: String::new(),
-                    });
+                    self.open_print_dialog();
                 }
             }
             Command::GotoBeginning => {
@@ -1076,18 +1117,122 @@ impl FoliokeyApp {
         Some(text.to_string())
     }
 
-    fn default_printer_available() -> bool {
-        std::process::Command::new("lpstat")
+    fn cups_printers() -> (Vec<String>, Option<String>) {
+        let mut printers = Vec::new();
+        if let Ok(output) = std::process::Command::new("lpstat").arg("-p").output() {
+            if let Ok(text) = String::from_utf8(output.stdout) {
+                for line in text.lines() {
+                    if let Some(rest) = line.strip_prefix("printer ") {
+                        if let Some(name) = rest.split_whitespace().next() {
+                            if !name.is_empty() {
+                                printers.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let default = std::process::Command::new("lpstat")
             .arg("-d")
             .output()
             .ok()
             .and_then(|out| String::from_utf8(out.stdout).ok())
-            .is_some_and(|text| {
-                !text
-                    .to_lowercase()
-                    .contains("no system default destination")
-                    && text.to_lowercase().contains("destination")
-            })
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("system default destination:"))
+                    .map(|name| name.trim().to_string())
+                    .filter(|name| !name.is_empty())
+            });
+
+        if let Some(name) = &default {
+            if !printers.contains(name) {
+                printers.insert(0, name.clone());
+            } else {
+                printers.sort_by_key(|p| p != name);
+            }
+        } else {
+            printers.sort();
+        }
+        printers.dedup();
+        (printers, default)
+    }
+
+    fn open_print_dialog(&mut self) {
+        let (printers, default) = Self::cups_printers();
+        let selected = default
+            .as_ref()
+            .and_then(|name| printers.iter().position(|p| p == name))
+            .unwrap_or(0);
+        let current_page = self.current_position().0 + 1;
+        self.print_dialog = PrintDialog {
+            open: true,
+            printers,
+            selected,
+            default_printer: default,
+            mode: PrintRangeMode::All,
+            range: current_page.to_string(),
+            copies: 1,
+            error: None,
+        };
+    }
+
+    fn submit_print_dialog(&mut self) {
+        let Some(path) = self.doc_path.clone() else {
+            self.status = "no document open".to_string();
+            return;
+        };
+        let dialog = self.print_dialog.clone();
+        let Some(printer) = dialog.printers.get(dialog.selected).cloned() else {
+            self.print_dialog.error = Some("no printer selected".to_string());
+            return;
+        };
+        let page_count = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
+        let range = match dialog.mode {
+            PrintRangeMode::All => String::new(),
+            PrintRangeMode::Current => (self.current_position().0 + 1).to_string(),
+            PrintRangeMode::Range => {
+                if dialog.range.trim().is_empty() {
+                    self.print_dialog.error = Some("enter a page range".to_string());
+                    return;
+                }
+                match Self::parse_page_range(&dialog.range, page_count) {
+                    Some(range) => range,
+                    None => {
+                        self.print_dialog.error =
+                            Some(format!("invalid range (1-{})", page_count.max(1)));
+                        return;
+                    }
+                }
+            }
+        };
+        if dialog.copies == 0 || dialog.copies > 99 {
+            self.print_dialog.error = Some("copies must be 1-99".to_string());
+            return;
+        }
+
+        let mut cmd = std::process::Command::new("lp");
+        cmd.arg("-n")
+            .arg(dialog.copies.to_string())
+            .arg("-d")
+            .arg(&printer);
+        if !range.is_empty() {
+            cmd.arg("-P").arg(&range);
+        }
+        cmd.arg(path);
+        match cmd.spawn() {
+            Ok(_) => {
+                self.print_dialog.open = false;
+                self.print_dialog.error = None;
+                self.status = format!(
+                    "printing to {} · {} copy(s) · pages {}",
+                    printer,
+                    dialog.copies,
+                    if range.is_empty() { "all" } else { &range }
+                );
+            }
+            Err(e) => self.print_dialog.error = Some(format!("print failed: {e}")),
+        }
     }
 
     fn submit_prompt(&mut self) {
@@ -1179,61 +1324,6 @@ impl FoliokeyApp {
                         }
                         Err(e) => self.status = format!("highlight failed: {e}"),
                     }
-                }
-            }
-            PromptKind::Print => {
-                let Some(path) = self.doc_path.clone() else {
-                    self.status = "no document open".to_string();
-                    return;
-                };
-                let tokens: Vec<&str> = text.split_whitespace().collect();
-                let mut index = 0;
-                let printer = tokens.first().filter(|t| t.starts_with('@')).map(|t| {
-                    index += 1;
-                    t[1..].to_string()
-                });
-                let range_token = tokens.get(index).copied().filter(|t| !t.starts_with('@'));
-                if range_token.is_some() {
-                    index += 1;
-                }
-                let copies = tokens
-                    .get(index)
-                    .map(|t| t.parse::<usize>().unwrap_or(0))
-                    .unwrap_or(1);
-                if tokens.len() > index + 1 || copies == 0 || copies > 99 {
-                    self.status = "usage: [@printer] [pages] [copies]".to_string();
-                    return;
-                }
-                let page_count = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
-                let range = match Self::parse_page_range(range_token.unwrap_or("all"), page_count) {
-                    Some(range) => range,
-                    None => {
-                        self.status = "invalid page range".to_string();
-                        return;
-                    }
-                };
-                if printer.is_none() && !Self::default_printer_available() {
-                    self.status = "no default printer (use @printer)".to_string();
-                    return;
-                }
-                let mut cmd = std::process::Command::new("lp");
-                cmd.arg("-n").arg(copies.to_string());
-                if let Some(printer) = &printer {
-                    cmd.arg("-d").arg(printer);
-                }
-                if !range.is_empty() {
-                    cmd.arg("-P").arg(&range);
-                }
-                cmd.arg(path);
-                match cmd.spawn() {
-                    Ok(_) => {
-                        self.status = format!(
-                            "printing {} copy(s), pages {}",
-                            copies,
-                            if range.is_empty() { "all" } else { &range }
-                        )
-                    }
-                    Err(e) => self.status = format!("print failed: {e}"),
                 }
             }
         }
@@ -1687,6 +1777,7 @@ impl FoliokeyApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.draw_help(&ctx);
+        self.draw_print_dialog(&ctx);
         if self.last_save.elapsed().as_secs() > 5 {
             self.persist();
         }
@@ -1991,6 +2082,101 @@ impl FoliokeyApp {
         }
     }
 
+    fn draw_print_dialog(&mut self, ctx: &egui::Context) {
+        if !self.print_dialog.open {
+            return;
+        }
+        let current_page = self.current_position().0 + 1;
+        let mut dialog = self.print_dialog.clone();
+        let mut open = true;
+        let mut print_clicked = false;
+        let mut cancel_clicked = false;
+
+        egui::Window::new("Print")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_size(Vec2::new(420.0, 260.0))
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Printer");
+                if dialog.printers.is_empty() {
+                    ui.colored_label(
+                        Color32::RED,
+                        "No CUPS printers found. Add one with lpadmin, then reopen Print.",
+                    );
+                } else {
+                    let selected_name = dialog
+                        .printers
+                        .get(dialog.selected)
+                        .cloned()
+                        .unwrap_or_default();
+                    let label = if dialog.default_printer.as_deref() == Some(selected_name.as_str())
+                    {
+                        format!("{selected_name} (default)")
+                    } else {
+                        selected_name.clone()
+                    };
+                    egui::ComboBox::from_id_salt("foliokey-printer")
+                        .selected_text(label)
+                        .width(300.0)
+                        .show_ui(ui, |ui| {
+                            for (index, printer) in dialog.printers.iter().enumerate() {
+                                let text = if dialog.default_printer.as_deref()
+                                    == Some(printer.as_str())
+                                {
+                                    format!("{printer} (default)")
+                                } else {
+                                    printer.clone()
+                                };
+                                ui.selectable_value(&mut dialog.selected, index, text);
+                            }
+                        });
+                }
+
+                ui.separator();
+                ui.label("Pages");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut dialog.mode, PrintRangeMode::All, "All");
+                    ui.radio_value(
+                        &mut dialog.mode,
+                        PrintRangeMode::Current,
+                        format!("Current ({current_page})"),
+                    );
+                    ui.radio_value(&mut dialog.mode, PrintRangeMode::Range, "Range:");
+                    ui.add_enabled(
+                        dialog.mode == PrintRangeMode::Range,
+                        egui::TextEdit::singleline(&mut dialog.range).desired_width(150.0),
+                    );
+                });
+                ui.label("Range example: 1-3,5");
+
+                ui.horizontal(|ui| {
+                    ui.label("Copies");
+                    ui.add(egui::DragValue::new(&mut dialog.copies).range(1..=99));
+                });
+
+                if let Some(error) = &dialog.error {
+                    ui.colored_label(Color32::RED, error);
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Print").clicked() {
+                        print_clicked = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        dialog.open = open && !cancel_clicked;
+        self.print_dialog = dialog;
+        if print_clicked {
+            self.submit_print_dialog();
+        }
+    }
+
     fn draw_help(&mut self, ctx: &egui::Context) {
         if !self.show_help {
             return;
@@ -2014,7 +2200,7 @@ impl FoliokeyApp {
                     "<f9>/<f10>    fit with / without margins",
                     "<f8>/<f11>    dark mode / fullscreen",
                     "o / O         open file / recent documents",
-                    "<C-p>         print (default printer)",
+                    "<C-p>         print dialog",
                     "m / `         set / jump to mark (uppercase = global)",
                     "b / gb / gB   bookmark / list here / list all",
                     "db            delete closest bookmark",

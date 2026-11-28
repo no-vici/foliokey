@@ -23,6 +23,7 @@ tar \
   --exclude='./.git' \
   --exclude='./foliokey-*.tar.gz' \
   --exclude='./foliokey-*.pkg.tar.zst' \
+  --exclude='./foliokey-codebase.txt' \
   --transform="s,^\.,foliokey-$version," \
   -czf "$tmp" .
 
