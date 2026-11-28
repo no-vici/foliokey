@@ -631,7 +631,7 @@ impl FoliokeyApp {
                 .as_ref()
                 .map(|d| d.page_size(page))
                 .unwrap_or((612.0, 792.0));
-            w / (2.0 * self.zoom)
+            w / 2.0
         } else {
             x
         };
@@ -1583,9 +1583,7 @@ impl FoliokeyApp {
                     if path.exists() {
                         self.remember_current();
                         if self.open_document(&path).is_ok() {
-                            self.zoom = mark.zoom;
-                            self.textures.clear();
-                            self.texture_order.clear();
+                            self.set_zoom(mark.zoom);
                             self.scroll_to(mark.page as usize, mark.x, mark.y);
                             self.finish_navigation();
                             self.status = format!("jumped to global mark {s}");
@@ -1625,6 +1623,8 @@ impl FoliokeyApp {
             self.selection = None;
             return;
         }
+        // Selection endpoints are stored in PDF page points, so they can be
+        // compared directly with MuPDF word rectangles at any zoom level.
         let min_x = sel.start.x.min(sel.end.x);
         let max_x = sel.start.x.max(sel.end.x);
         let min_y = sel.start.y.min(sel.end.y);
@@ -2152,7 +2152,16 @@ impl FoliokeyApp {
 
         if let Some(sel) = self.selection {
             if sel.page == page {
-                let r = Rect::from_min_max(sel.start, sel.end);
+                let r = Rect::from_min_max(
+                    Pos2::new(
+                        prect.min.x + sel.start.x * self.zoom,
+                        prect.min.y + sel.start.y * self.zoom,
+                    ),
+                    Pos2::new(
+                        prect.min.x + sel.end.x * self.zoom,
+                        prect.min.y + sel.end.y * self.zoom,
+                    ),
+                );
                 painter.rect_filled(r, 0.0, Color32::from_rgba_premultiplied(80, 160, 255, 70));
                 painter.rect_stroke(
                     r,
@@ -2196,16 +2205,23 @@ impl FoliokeyApp {
         let response = ui.interact(prect, id, Sense::click_and_drag());
         if response.drag_started() {
             if let Some(pos) = response.interact_pointer_pos() {
+                let point = Pos2::new(
+                    (pos.x - prect.min.x) / self.zoom,
+                    (pos.y - prect.min.y) / self.zoom,
+                );
                 self.selection = Some(Selection {
                     page,
-                    start: pos,
-                    end: pos,
+                    start: point,
+                    end: point,
                 });
             }
         } else if let Some(s) = &mut self.selection {
             if s.page == page {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    s.end = pos;
+                    s.end = Pos2::new(
+                        (pos.x - prect.min.x) / self.zoom,
+                        (pos.y - prect.min.y) / self.zoom,
+                    );
                 }
             }
         }

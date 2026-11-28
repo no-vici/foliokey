@@ -35,4 +35,5 @@ package() {
   install -Dm644 config/keys.config "$pkgdir/usr/share/$pkgname/keys.config"
   install -Dm644 config/prefs.config "$pkgdir/usr/share/$pkgname/prefs.config"
   install -Dm644 foliokey.desktop "$pkgdir/usr/share/applications/foliokey.desktop"
+  install -Dm644 assets/foliokey.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/foliokey.svg"
 }

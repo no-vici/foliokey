@@ -17,6 +17,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)
 - Page rendering on a background thread with a cached layout for large documents
 - Auto-reload when the open PDF is rewritten (e.g. after a ConTeXt/LaTeX build)
+- Bundled SVG/PNG icon used for the window, `.desktop` launcher and system menus
 - Per-document position and zoom restored on startup
 - Keymap is plain text; highlight color palette lives in `src/app.rs` (`color_for_kind`)
 
@@ -72,7 +73,7 @@ From a checkout of this repository:
 makepkg -si
 ```
 
-The helper creates `foliokey-<version>.tar.gz` beside the `PKGBUILD`; `PKGBUILD` builds it with `cargo build --release --locked` and installs the binary to `/usr/bin/foliokey`, the default keymap to `/usr/share/foliokey/keys.config`, a `.desktop` launcher to `/usr/share/applications/`, and this README to `/usr/share/doc/foliokey/README.md`.
+The helper creates `foliokey-<version>.tar.gz` beside the `PKGBUILD`; `PKGBUILD` builds it with `cargo build --release --locked` and installs the binary to `/usr/bin/foliokey`, the default keymap to `/usr/share/foliokey/keys.config`, a `.desktop` launcher to `/usr/share/applications/`, the SVG icon to `hicolor/scalable/apps`, and this README to `/usr/share/doc/foliokey/README.md`.
 
 ### Plain Cargo build
 

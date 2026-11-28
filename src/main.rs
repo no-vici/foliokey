@@ -13,10 +13,13 @@ fn main() -> Result<()> {
     env_logger::init();
 
     let initial_file = std::env::args().nth(1).map(PathBuf::from);
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/foliokey.png"))
+        .expect("bundled foliokey icon is a valid PNG");
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("foliokey")
+            .with_icon(icon)
             .with_inner_size([1200.0, 820.0])
             .with_min_inner_size([640.0, 480.0]),
         ..Default::default()

@@ -22,6 +22,7 @@ TEXT_SUFFIXES = {
     ".py",
     ".rs",
     ".sh",
+    ".svg",
     ".tex",
     ".toml",
     ".txt",
