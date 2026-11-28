@@ -54,6 +54,14 @@ still be run from the palette.
   \item Counts work here too: \type{10n} jumps to the tenth next occurrence.
 \stopitemize
 
+\section{Printing}
+
+\startitemize
+  \item Press \type{<C-p>} to print the current PDF. Foliokey uses CUPS \type{lp} and sends the original PDF file to the printer, so vector quality is preserved.
+  \item The print prompt accepts \type{[@printer] [pages] [copies]}. For example, \type{@Office 1-3,5 2} sends two copies of pages 1 to 3 and 5 to a printer named \type{Office}.
+  \item An empty prompt prints all pages once to the default printer. If no default printer is configured, specify one with the \type{@printer} field.
+\stopitemize
+
 \section{Marks}
 
 \startitemize
@@ -114,6 +122,7 @@ moving a visual mark.
   \NC \type{<backspace>} / \type{<C-left>} / \type{<C-right>} \NC History back / forward \NC\AR
   \NC \type{t} \NC Table of contents \NC\AR
   \NC \type{/} / \type{<C-f>} \NC Search \NC\AR
+  \NC \type{<C-p>} \NC Print via CUPS \NC\AR
   \NC \type{n} / \type{N} \NC Next / previous result \NC\AR
   \NC \type{m} / \type{`} \NC Set / jump to mark \NC\AR
   \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR

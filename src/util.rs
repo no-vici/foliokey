@@ -112,6 +112,9 @@ pub fn ensure_keymap() -> Result<()> {
         if !bound("<C-f>") && !text.contains("foliokey: ctrl f search") {
             additions.push("search              <C-f>");
         }
+        if !bound("<C-p>") && !text.contains("foliokey: ctrl p print") {
+            additions.push("print               <C-p>");
+        }
         if !bound("<end>") && !text.contains("foliokey: end key") {
             additions.push("goto_end            <end>");
         }

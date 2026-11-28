@@ -32,6 +32,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `<f9>` / `<f10>` | Fit width with / without white margins |
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `o` / `O` | Open file / recent documents |
+| `<C-p>` | Print via CUPS (default printer, optional page range/copies) |
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
@@ -50,7 +51,9 @@ The keymap is copied to `~/.config/foliokey/keys.config` and preferences to `~/.
 
 Document identity uses an MD5 checksum, matching Sioyek's scheme, so renaming a PDF keeps its marks and position.
 
-A Sioyek-style tutorial is available as `foliokey-tutorial.pdf`; rebuild it with `context foliokey-tutorial.tex` from the repository root.
+Pressing `<C-p>` opens a print prompt with the format `[@printer] [pages] [copies]`, for example `@Office 1-3,5 2`. Leaving it empty prints all pages once to the default printer via CUPS `lp`.
+
+A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; rebuild it with `cd docs && context foliokey-tutorial.tex`.
 
 ## Building on Manjaro / Arch
 

@@ -124,6 +124,7 @@ pub enum Command {
     ToggleDarkMode,
     OpenDocument,
     OpenRecent,
+    Print,
     OpenKeysConfig,
     OpenPrefsConfig,
     Search,
@@ -169,6 +170,7 @@ impl Command {
             "toggle_dark_mode" => Self::ToggleDarkMode,
             "open_document" => Self::OpenDocument,
             "open_recent" => Self::OpenRecent,
+            "print" => Self::Print,
             "open_keys_config" => Self::OpenKeysConfig,
             "open_prefs_config" => Self::OpenPrefsConfig,
             "search" => Self::Search,
@@ -400,6 +402,10 @@ mod tests {
         assert_eq!(
             map.handle(stroke(Key::ArrowRight, true, false), 0),
             Some((Command::HistoryForward, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::P, true, false), 0),
+            Some((Command::Print, 1))
         );
 
         let colon = stroke(Key::Colon, false, false);

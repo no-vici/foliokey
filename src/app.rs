@@ -51,6 +51,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
     ("open_document", "o · pick a PDF", Command::OpenDocument),
     ("open_recent", "O · recent documents", Command::OpenRecent),
+    ("print", "<C-p> · print via CUPS", Command::Print),
     (
         "open_keys_config",
         "palette only · edit keys.config",
@@ -110,6 +111,7 @@ enum PromptKind {
     SetMark,
     GotoMark,
     Highlight,
+    Print,
 }
 
 struct Prompt {
@@ -858,6 +860,18 @@ impl FoliokeyApp {
                 self.suppress_next_text = true;
                 self.open_recent_selector();
             }
+            Command::Print => {
+                if self.doc_path.is_none() {
+                    self.status = "no document open".to_string();
+                } else {
+                    self.suppress_next_text = true;
+                    self.prompt = Some(Prompt {
+                        kind: PromptKind::Print,
+                        label: "print: [@printer] [pages] [copies]",
+                        text: String::new(),
+                    });
+                }
+            }
             Command::GotoBeginning => {
                 if n > 1 {
                     self.navigate_to_page(n.saturating_sub(1), 0.0);
@@ -1039,6 +1053,43 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- prompts
 
+    /// Validate a CUPS page range such as `1-3,5` against the document length.
+    fn parse_page_range(text: &str, page_count: usize) -> Option<String> {
+        if text.is_empty() || text.eq_ignore_ascii_case("all") {
+            return Some(String::new());
+        }
+        for part in text.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                return None;
+            }
+            let mut nums = part.split('-');
+            let start = nums.next()?.parse::<usize>().ok()?;
+            let end = match nums.next() {
+                Some(value) => value.parse::<usize>().ok()?,
+                None => start,
+            };
+            if nums.next().is_some() || start == 0 || end == 0 || start > end || end > page_count {
+                return None;
+            }
+        }
+        Some(text.to_string())
+    }
+
+    fn default_printer_available() -> bool {
+        std::process::Command::new("lpstat")
+            .arg("-d")
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .is_some_and(|text| {
+                !text
+                    .to_lowercase()
+                    .contains("no system default destination")
+                    && text.to_lowercase().contains("destination")
+            })
+    }
+
     fn submit_prompt(&mut self) {
         let Some(prompt) = self.prompt.take() else {
             return;
@@ -1128,6 +1179,61 @@ impl FoliokeyApp {
                         }
                         Err(e) => self.status = format!("highlight failed: {e}"),
                     }
+                }
+            }
+            PromptKind::Print => {
+                let Some(path) = self.doc_path.clone() else {
+                    self.status = "no document open".to_string();
+                    return;
+                };
+                let tokens: Vec<&str> = text.split_whitespace().collect();
+                let mut index = 0;
+                let printer = tokens.first().filter(|t| t.starts_with('@')).map(|t| {
+                    index += 1;
+                    t[1..].to_string()
+                });
+                let range_token = tokens.get(index).copied().filter(|t| !t.starts_with('@'));
+                if range_token.is_some() {
+                    index += 1;
+                }
+                let copies = tokens
+                    .get(index)
+                    .map(|t| t.parse::<usize>().unwrap_or(0))
+                    .unwrap_or(1);
+                if tokens.len() > index + 1 || copies == 0 || copies > 99 {
+                    self.status = "usage: [@printer] [pages] [copies]".to_string();
+                    return;
+                }
+                let page_count = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
+                let range = match Self::parse_page_range(range_token.unwrap_or("all"), page_count) {
+                    Some(range) => range,
+                    None => {
+                        self.status = "invalid page range".to_string();
+                        return;
+                    }
+                };
+                if printer.is_none() && !Self::default_printer_available() {
+                    self.status = "no default printer (use @printer)".to_string();
+                    return;
+                }
+                let mut cmd = std::process::Command::new("lp");
+                cmd.arg("-n").arg(copies.to_string());
+                if let Some(printer) = &printer {
+                    cmd.arg("-d").arg(printer);
+                }
+                if !range.is_empty() {
+                    cmd.arg("-P").arg(&range);
+                }
+                cmd.arg(path);
+                match cmd.spawn() {
+                    Ok(_) => {
+                        self.status = format!(
+                            "printing {} copy(s), pages {}",
+                            copies,
+                            if range.is_empty() { "all" } else { &range }
+                        )
+                    }
+                    Err(e) => self.status = format!("print failed: {e}"),
                 }
             }
         }
@@ -1908,6 +2014,7 @@ impl FoliokeyApp {
                     "<f9>/<f10>    fit with / without margins",
                     "<f8>/<f11>    dark mode / fullscreen",
                     "o / O         open file / recent documents",
+                    "<C-p>         print (default printer)",
                     "m / `         set / jump to mark (uppercase = global)",
                     "b / gb / gB   bookmark / list here / list all",
                     "db            delete closest bookmark",
