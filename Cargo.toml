@@ -1,0 +1,30 @@
+[package]
+name = "foliokey"
+version = "0.1.0"
+edition = "2021"
+description = "A keyboard-first PDF reader that remembers where you were"
+license = "Apache-2.0"
+repository = "https://github.com/example/foliokey"
+
+[dependencies]
+anyhow = "1"
+dirs = "6"
+eframe = "0.37"
+egui = "0.37"
+env_logger = "0.11"
+# font-kit is pulled in by mupdf; this feature keeps it compatible with the
+# dlopen-mode fontconfig-sys that eframe's font provider enables.
+font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
+log = "0.4"
+md-5 = "0.10"
+mupdf = "0.8"
+nucleo = "0.5"
+rfd = "0.15"
+rusqlite = "0.43"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

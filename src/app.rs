@@ -1,0 +1,1399 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use eframe::Frame;
+use egui::{
+    Align2, Color32, ColorImage, Painter, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2,
+};
+use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
+use nucleo::{Config, Matcher};
+
+use crate::db::{Bookmark, Db, Highlight, Mark};
+use crate::keymap::{Command, Keymap, Stroke};
+use crate::pdf::{PdfDocument, RectPoints, SearchHit, Word};
+use crate::util::{checksum, ensure_keymap, keymap_path, title_from_path};
+
+const PAGE_GAP: f32 = 18.0;
+const MAX_CACHED_TEXTURES: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptKind {
+    Search,
+    GotoPage,
+    Bookmark,
+    SetMark,
+    GotoMark,
+    Highlight,
+}
+
+struct Prompt {
+    kind: PromptKind,
+    label: &'static str,
+    text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectorKind {
+    Recent,
+    Bookmarks,
+    Highlights,
+}
+
+#[derive(Clone, Debug)]
+enum SelectorAction {
+    OpenDoc(PathBuf),
+    GotoBookmark(i64),
+    GotoHighlight(i64),
+}
+
+#[derive(Clone, Debug)]
+struct SelectorItem {
+    label: String,
+    sub: String,
+    action: SelectorAction,
+}
+
+#[allow(dead_code)]
+struct Selector {
+    kind: SelectorKind,
+    title: String,
+    query: String,
+    items: Vec<SelectorItem>,
+    order: Vec<usize>,
+    selected: usize,
+    haystacks: Vec<String>,
+}
+
+#[allow(dead_code)]
+struct SearchState {
+    query: String,
+    hits: Vec<SearchHit>,
+    current: usize,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            hits: Vec::new(),
+            current: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Selection {
+    page: usize,
+    start: Pos2,
+    end: Pos2,
+}
+
+pub struct FoliokeyApp {
+    keymap: Keymap,
+    db: Db,
+    doc: Option<PdfDocument>,
+    doc_id: Option<i64>,
+    doc_path: Option<PathBuf>,
+
+    textures: HashMap<u64, TextureHandle>,
+    texture_order: Vec<u64>,
+
+    zoom: f32,
+    offset_x: f32,
+    offset_y: f32,
+    viewport: Vec2,
+
+    count: usize,
+    prompt: Option<Prompt>,
+    selector: Option<Selector>,
+    search: SearchState,
+    highlights: Vec<Highlight>,
+    marks: Vec<Mark>,
+    bookmarks: Vec<Bookmark>,
+
+    selection: Option<Selection>,
+    selection_text: String,
+    selection_rects: Vec<(f32, f32, f32, f32)>,
+    selected_highlight: Option<i64>,
+
+    status: String,
+    show_help: bool,
+    open_dialog: bool,
+    suppress_next_text: bool,
+    last_save: Instant,
+}
+
+impl FoliokeyApp {
+    pub fn new() -> Result<Self> {
+        ensure_keymap()?;
+        let db = Db::open()?;
+        let mut app = Self {
+            keymap: Keymap::load(&keymap_path()),
+            db,
+            doc: None,
+            doc_id: None,
+            doc_path: None,
+            textures: HashMap::new(),
+            texture_order: Vec::new(),
+            zoom: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            viewport: Vec2::new(1200.0, 800.0),
+            count: 0,
+            prompt: None,
+            selector: None,
+            search: SearchState::default(),
+            highlights: Vec::new(),
+            marks: Vec::new(),
+            bookmarks: Vec::new(),
+            selection: None,
+            selection_text: String::new(),
+            selection_rects: Vec::new(),
+            selected_highlight: None,
+            status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
+            show_help: false,
+            open_dialog: false,
+            suppress_next_text: false,
+            last_save: Instant::now(),
+        };
+        if let Some(recent) = app.db.recent(1)?.into_iter().next() {
+            let path = PathBuf::from(&recent.path);
+            if path.exists() {
+                app.open_document(&path)?;
+                app.status = format!("Restored {}", recent.title);
+            }
+        }
+        Ok(app)
+    }
+
+    // ---------------------------------------------------------------- geometry
+
+    fn page_layout(&self) -> Vec<(f32, f32, f32)> {
+        let Some(doc) = &self.doc else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(doc.page_count);
+        let mut top = 0.0;
+        for p in 0..doc.page_count {
+            let (w, h) = doc.page_size(p);
+            let w = w * self.zoom;
+            let h = h * self.zoom;
+            out.push((top, w, h));
+            top += h + PAGE_GAP;
+        }
+        out
+    }
+
+    fn total_height(&self) -> f32 {
+        self.page_layout()
+            .last()
+            .map(|(top, _, h)| top + h)
+            .unwrap_or(0.0)
+    }
+
+    fn page_top(&self, page: usize) -> f32 {
+        self.page_layout()
+            .get(page)
+            .map(|(top, _, _)| *top)
+            .unwrap_or(0.0)
+    }
+
+    fn page_rect(&self, page: usize) -> Option<Rect> {
+        let (top, w, h) = *self.page_layout().get(page)?;
+        let x = self.offset_x + (self.viewport.x - w) / 2.0;
+        Some(Rect::from_min_size(
+            Pos2::new(x, top - self.offset_y),
+            Vec2::new(w, h),
+        ))
+    }
+
+    fn page_at_y(&self, y: f32) -> usize {
+        let layout = self.page_layout();
+        for (p, (top, _, h)) in layout.iter().enumerate() {
+            if y < *top + *h + PAGE_GAP / 2.0 {
+                return p;
+            }
+        }
+        layout.len().saturating_sub(1)
+    }
+
+    fn current_position(&self) -> (usize, f32, f32) {
+        let page = self.page_at_y(self.offset_y);
+        let top = self.page_top(page);
+        let (_, w, _) = self
+            .page_layout()
+            .get(page)
+            .copied()
+            .unwrap_or((0.0, 612.0, 792.0));
+        let x = ((w / 2.0 - self.offset_x) / self.zoom).max(0.0);
+        let y = ((self.offset_y - top) / self.zoom).max(0.0);
+        (page, x, y)
+    }
+
+    fn scroll_to(&mut self, page: usize, x_pts: f32, y_pts: f32) {
+        self.offset_y = self.page_top(page) + y_pts * self.zoom;
+        let page_width = self
+            .page_layout()
+            .get(page)
+            .map(|(_, w, _)| *w)
+            .unwrap_or(self.viewport.x);
+        self.offset_x = page_width / 2.0 - x_pts * self.zoom;
+        self.clamp_scroll();
+    }
+
+    fn clamp_scroll(&mut self) {
+        let total = self.total_height();
+        let max_y = (total - self.viewport.y + 80.0).max(0.0);
+        self.offset_y = self.offset_y.clamp(0.0, max_y);
+        let max_x = self.viewport.x * 0.5;
+        self.offset_x = self.offset_x.clamp(-max_x, max_x);
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        let (page, x, y) = self.current_position();
+        let old = self.zoom;
+        self.zoom = zoom.clamp(0.25, 8.0);
+        self.offset_y = self.page_top(page) + y * self.zoom;
+        let page_width = self
+            .doc
+            .as_ref()
+            .map(|d| d.page_size(page).0 * self.zoom)
+            .unwrap_or(self.viewport.x);
+        self.offset_x = page_width / 2.0 - x * self.zoom;
+        self.textures.clear();
+        self.texture_order.clear();
+        self.status = format!("Zoom {}%", (self.zoom * 100.0) as i32);
+        let _ = old;
+        self.clamp_scroll();
+    }
+
+    // ---------------------------------------------------------------- documents
+
+    fn open_document(&mut self, path: &std::path::Path) -> Result<()> {
+        let sum = checksum(path)?;
+        let doc = PdfDocument::open(path)?;
+        let title = title_from_path(path);
+        let id = self
+            .db
+            .upsert_document(path, &sum, &title, doc.page_count as i32)?;
+        let saved = self.db.document_by_id(id)?;
+        self.doc = Some(doc);
+        self.doc_id = Some(id);
+        self.doc_path = Some(path.to_path_buf());
+        self.zoom = saved
+            .as_ref()
+            .map(|d| d.zoom as f32)
+            .filter(|z| z.is_finite() && *z > 0.0)
+            .unwrap_or(1.0);
+        self.offset_y = saved.as_ref().map(|d| d.offset_y as f32).unwrap_or(0.0);
+        self.offset_x = saved.as_ref().map(|d| d.offset_x as f32).unwrap_or(0.0);
+        self.textures.clear();
+        self.texture_order.clear();
+        self.search = SearchState::default();
+        self.selection = None;
+        self.selection_rects.clear();
+        self.selection_text.clear();
+        self.selected_highlight = None;
+        self.reload_annotations()?;
+        self.clamp_scroll();
+        self.status = format!("Opened {}", title);
+        Ok(())
+    }
+
+    fn reload_annotations(&mut self) -> Result<()> {
+        if let Some(id) = self.doc_id {
+            self.highlights = self.db.highlights(id)?;
+            self.marks = self.db.marks(id)?;
+            self.bookmarks = self.db.bookmarks(id)?;
+        }
+        Ok(())
+    }
+
+    fn persist(&mut self) {
+        if let (Some(id), Some(_)) = (self.doc_id, &self.doc) {
+            if let Err(e) = self.db.save_position(
+                id,
+                self.zoom as f64,
+                self.offset_x as f64,
+                self.offset_y as f64,
+            ) {
+                log::warn!("could not save position: {e:#}");
+            }
+            self.last_save = Instant::now();
+        }
+    }
+
+    // ---------------------------------------------------------------- input
+
+    fn handle_events(&mut self, ctx: &egui::Context) {
+        let mut open_dialog = false;
+        let mut quit = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                if quit {
+                    continue;
+                }
+                match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } => {
+                        self.handle_key(*key, *modifiers, &mut open_dialog, &mut quit);
+                    }
+                    egui::Event::Text(text) => {
+                        self.handle_text(text);
+                    }
+                    egui::Event::MouseWheel { delta, .. } => {
+                        if self.prompt.is_none() && self.selector.is_none() {
+                            self.offset_y += delta.y * 42.0;
+                            self.offset_x -= delta.x * 42.0;
+                            self.clamp_scroll();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        self.open_dialog |= open_dialog;
+        // A printable key that opened a prompt/selector also emits an egui Text
+        // event in the same frame. Skip that one event, then always clear the
+        // flag so keys without text don't swallow the next real character.
+        self.suppress_next_text = false;
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn handle_text(&mut self, text: &str) {
+        if self.suppress_next_text {
+            self.suppress_next_text = false;
+            return;
+        }
+        if let Some(prompt) = &mut self.prompt {
+            if matches!(
+                prompt.kind,
+                PromptKind::SetMark | PromptKind::GotoMark | PromptKind::Highlight
+            ) {
+                if let Some(ch) = text.chars().next() {
+                    prompt.text.push(ch);
+                }
+            } else {
+                prompt.text.push_str(text);
+            }
+            return;
+        }
+        if let Some(sel) = &mut self.selector {
+            sel.query.push_str(text);
+            self.update_selector_filter();
+        }
+    }
+
+    fn handle_key(
+        &mut self,
+        key: egui::Key,
+        mods: egui::Modifiers,
+        open_dialog: &mut bool,
+        quit: &mut bool,
+    ) {
+        use egui::Key;
+
+        if self.prompt.is_some() {
+            match key {
+                Key::Escape => self.prompt = None,
+                Key::Backspace => {
+                    if let Some(p) = &mut self.prompt {
+                        p.text.pop();
+                    }
+                }
+                Key::Enter => self.submit_prompt(),
+                _ => {}
+            }
+            return;
+        }
+
+        if self.selector.is_some() {
+            match key {
+                Key::Escape => self.selector = None,
+                Key::Backspace => {
+                    if let Some(s) = &mut self.selector {
+                        s.query.pop();
+                    }
+                    self.update_selector_filter();
+                }
+                Key::ArrowDown | Key::Tab => {
+                    if let Some(s) = &mut self.selector {
+                        if !s.order.is_empty() {
+                            s.selected = (s.selected + 1) % s.order.len();
+                        }
+                    }
+                }
+                Key::ArrowUp => {
+                    if let Some(s) = &mut self.selector {
+                        if !s.order.is_empty() {
+                            s.selected = s.selected.saturating_sub(1);
+                        }
+                    }
+                }
+                Key::Enter => self.activate_selector(),
+                _ => {}
+            }
+            return;
+        }
+
+        if mods.ctrl || mods.alt || mods.mac_cmd {
+            if let Some((cmd, n)) = self
+                .keymap
+                .handle(Stroke::from_event(key, mods), self.count)
+            {
+                self.count = 0;
+                self.execute(cmd, n, open_dialog, quit);
+            } else {
+                self.keymap.reset();
+                self.count = 0;
+            }
+            return;
+        }
+
+        if let Some(digit) = digit_from_key(key) {
+            if self.keymap.pending().is_empty() {
+                self.count = self.count.saturating_mul(10).saturating_add(digit);
+                self.status = format!("count {}", self.count);
+                return;
+            }
+        }
+
+        match key {
+            Key::Escape => {
+                self.keymap.reset();
+                self.count = 0;
+                self.selection = None;
+            }
+            _ => {
+                if let Some((cmd, n)) = self
+                    .keymap
+                    .handle(Stroke::from_event(key, mods), self.count)
+                {
+                    self.count = 0;
+                    self.execute(cmd, n, open_dialog, quit);
+                } else {
+                    self.keymap.reset();
+                    self.count = 0;
+                }
+            }
+        }
+    }
+
+    fn execute(&mut self, cmd: Command, n: usize, open_dialog: &mut bool, quit: &mut bool) {
+        match cmd {
+            Command::Quit => *quit = true,
+            Command::Help => self.show_help = !self.show_help,
+            Command::OpenDocument => *open_dialog = true,
+            Command::OpenRecent => {
+                self.suppress_next_text = true;
+                self.open_recent_selector();
+            }
+            Command::GotoBeginning => {
+                if n > 1 {
+                    self.scroll_to(n.saturating_sub(1), 0.0, 0.0);
+                } else {
+                    self.scroll_to(0, 0.0, 0.0);
+                }
+            }
+            Command::GotoEnd => {
+                let total = self.total_height();
+                self.offset_y = (total - self.viewport.y).max(0.0);
+                self.clamp_scroll();
+            }
+            Command::GotoPage => {
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::GotoPage,
+                    label: "page:",
+                    text: String::new(),
+                });
+            }
+            Command::ScreenDown => {
+                self.offset_y += self.viewport.y * 0.9 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::ScreenUp => {
+                self.offset_y -= self.viewport.y * 0.9 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::ScrollDown => {
+                self.offset_y += 48.0 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::ScrollUp => {
+                self.offset_y -= 48.0 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::NextPage => {
+                let (p, x, _) = self.current_position();
+                self.scroll_to(p + n, x, 0.0);
+            }
+            Command::PrevPage => {
+                let (p, x, _) = self.current_position();
+                self.scroll_to(p.saturating_sub(n), x, 0.0);
+            }
+            Command::ScrollLeft => {
+                self.offset_x += 60.0 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::ScrollRight => {
+                self.offset_x -= 60.0 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::ZoomIn => self.set_zoom(self.zoom * 1.15_f32.powi(n as i32)),
+            Command::ZoomOut => self.set_zoom(self.zoom / 1.15_f32.powi(n as i32)),
+            Command::FitWidth => {
+                if let Some(doc) = &self.doc {
+                    let (page, _, _) = self.current_position();
+                    let (w, _) = doc.page_size(page);
+                    self.set_zoom(((self.viewport.x - 40.0) / w).clamp(0.25, 8.0));
+                    self.offset_x = 0.0;
+                }
+            }
+            Command::Search => {
+                self.suppress_next_text = true;
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Search,
+                    label: "/",
+                    text: String::new(),
+                });
+            }
+            Command::NextItem | Command::PrevItem => {
+                if self.search.hits.is_empty() {
+                    self.status = "no search results".to_string();
+                    return;
+                }
+                let len = self.search.hits.len();
+                if cmd == Command::NextItem {
+                    self.search.current = (self.search.current + n) % len;
+                } else {
+                    self.search.current = (self.search.current + len - (n % len)) % len;
+                }
+                let hit = self.search.hits[self.search.current].clone();
+                self.scroll_to(hit.page, 0.0, hit.rect.y0.max(0.0) - 40.0);
+                self.status = format!(
+                    "search {}/{}",
+                    self.search.current + 1,
+                    self.search.hits.len()
+                );
+            }
+            Command::AddBookmark => {
+                self.suppress_next_text = true;
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Bookmark,
+                    label: "bookmark:",
+                    text: String::new(),
+                });
+            }
+            Command::ShowBookmarks => {
+                self.suppress_next_text = true;
+                self.open_bookmarks_selector();
+            }
+            Command::DeleteBookmark => self.delete_nearest_bookmark(),
+            Command::SetMark => {
+                self.suppress_next_text = true;
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::SetMark,
+                    label: "mark symbol:",
+                    text: String::new(),
+                });
+            }
+            Command::GotoMark => {
+                self.suppress_next_text = true;
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::GotoMark,
+                    label: "goto mark:",
+                    text: String::new(),
+                });
+            }
+            Command::AddHighlight => {
+                self.suppress_next_text = true;
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Highlight,
+                    label: "highlight type (a-z):",
+                    text: String::new(),
+                });
+            }
+            Command::ShowHighlights => {
+                self.suppress_next_text = true;
+                self.open_highlights_selector();
+            }
+            Command::DeleteHighlight => self.delete_selected_highlight(),
+        }
+    }
+
+    // ---------------------------------------------------------------- prompts
+
+    fn submit_prompt(&mut self) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        let text = prompt.text.trim().to_string();
+        match prompt.kind {
+            PromptKind::Search => {
+                if let Err(e) = self.run_search(&text) {
+                    self.status = format!("search failed: {e}");
+                }
+            }
+            PromptKind::GotoPage => {
+                if let Ok(page) = text.parse::<usize>() {
+                    self.scroll_to(page.saturating_sub(1), 0.0, 0.0);
+                    self.status = format!("page {}", page);
+                } else {
+                    self.status = "invalid page number".to_string();
+                }
+            }
+            PromptKind::Bookmark => {
+                if let Some(id) = self.doc_id {
+                    let (page, x, y) = self.current_position();
+                    let desc = if text.is_empty() {
+                        format!("page {}", page + 1)
+                    } else {
+                        text
+                    };
+                    match self.db.add_bookmark(id, &desc, page as i32, x, y) {
+                        Ok(_) => {
+                            self.reload_annotations().ok();
+                            self.status = format!("bookmark added: {desc}");
+                        }
+                        Err(e) => self.status = format!("bookmark failed: {e}"),
+                    }
+                }
+            }
+            PromptKind::SetMark => {
+                if let Some(symbol) = text.chars().next() {
+                    if let Some(id) = self.doc_id {
+                        let (page, x, y) = self.current_position();
+                        let s = symbol.to_string();
+                        match self.db.set_mark(id, &s, page as i32, x, y, self.zoom) {
+                            Ok(_) => {
+                                self.reload_annotations().ok();
+                                self.status = format!("mark {s} set");
+                            }
+                            Err(e) => self.status = format!("mark failed: {e}"),
+                        }
+                    }
+                }
+            }
+            PromptKind::GotoMark => {
+                if let Some(symbol) = text.chars().next() {
+                    self.goto_mark(symbol);
+                }
+            }
+            PromptKind::Highlight => {
+                let kind = text.chars().next().unwrap_or('a').to_ascii_lowercase();
+                if self.selection_rects.is_empty() {
+                    self.status = "select text first (drag over words)".to_string();
+                    return;
+                }
+                if let Some(id) = self.doc_id {
+                    let (page, _, _) = self.current_position();
+                    let sel_page = self.selection.map(|s| s.page).unwrap_or(page);
+                    match self.db.add_highlight(
+                        id,
+                        &kind.to_string(),
+                        sel_page as i32,
+                        &self.selection_text,
+                        &self.selection_rects,
+                    ) {
+                        Ok(new_id) => {
+                            self.reload_annotations().ok();
+                            self.selected_highlight = Some(new_id);
+                            self.selection = None;
+                            self.selection_rects.clear();
+                            self.selection_text.clear();
+                            self.status = format!("highlight {} added", kind);
+                        }
+                        Err(e) => self.status = format!("highlight failed: {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn goto_mark(&mut self, symbol: char) {
+        let Some(id) = self.doc_id else { return };
+        let s = symbol.to_string();
+        if let Ok(Some(mark)) = self.db.find_mark(id, &s) {
+            self.scroll_to(mark.page as usize, mark.x, mark.y);
+            self.status = format!("jumped to mark {s}");
+            return;
+        }
+        if symbol.is_ascii_uppercase() {
+            if let Ok(Some((other_id, mark))) = self.db.find_doc_with_mark(&s) {
+                if let Some(record) = self.db.document_by_id(other_id).ok().flatten() {
+                    let path = PathBuf::from(&record.path);
+                    if path.exists() && self.open_document(&path).is_ok() {
+                        self.scroll_to(mark.page as usize, mark.x, mark.y);
+                        self.status = format!("jumped to global mark {s}");
+                        return;
+                    }
+                }
+            }
+        }
+        self.status = format!("mark {s} not found");
+    }
+
+    fn run_search(&mut self, query: &str) -> Result<()> {
+        let Some(doc) = &self.doc else {
+            self.status = "no document open".to_string();
+            return Ok(());
+        };
+        let hits = doc.search(query, 256)?;
+        self.search = SearchState {
+            query: query.to_string(),
+            current: 0,
+            hits,
+        };
+        if let Some(hit) = self.search.hits.first().cloned() {
+            self.scroll_to(hit.page, 0.0, hit.rect.y0.max(0.0) - 40.0);
+        }
+        self.status = format!("{} result(s) for '{}'", self.search.hits.len(), query);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- selection
+
+    fn finalize_selection(&mut self) {
+        let Some(sel) = self.selection else { return };
+        let Some(doc) = &self.doc else { return };
+        if sel.start.distance(sel.end) < 3.0 {
+            self.selection = None;
+            return;
+        }
+        let min_x = sel.start.x.min(sel.end.x);
+        let max_x = sel.start.x.max(sel.end.x);
+        let min_y = sel.start.y.min(sel.end.y);
+        let max_y = sel.start.y.max(sel.end.y);
+        let area = RectPoints {
+            x0: min_x,
+            y0: min_y,
+            x1: max_x,
+            y1: max_y,
+        };
+        let words: Vec<Word> = doc.words(sel.page).unwrap_or_default();
+        let mut picked: Vec<Word> = words
+            .into_iter()
+            .filter(|w| w.rect.intersects(&area))
+            .collect();
+        picked.sort_by(|a, b| {
+            let ay = (a.rect.y0 + a.rect.y1) / 2.0;
+            let by = (b.rect.y0 + b.rect.y1) / 2.0;
+            ay.partial_cmp(&by)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.rect
+                        .x0
+                        .partial_cmp(&b.rect.x0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        self.selection_text = picked
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.selection_rects = picked.iter().map(|w| w.rect.tuple()).collect();
+        if self.selection_rects.is_empty() {
+            self.selection_rects.push(area.tuple());
+        }
+        self.status = format!("selected {} word(s) — press h then a-z", picked.len());
+    }
+
+    fn delete_selected_highlight(&mut self) {
+        let Some(id) = self.selected_highlight else {
+            self.status = "select a highlight first".to_string();
+            return;
+        };
+        if let Err(e) = self.db.delete_highlight(id) {
+            self.status = format!("delete failed: {e}");
+            return;
+        }
+        self.reload_annotations().ok();
+        self.selected_highlight = None;
+        self.status = "highlight deleted".to_string();
+    }
+
+    fn delete_nearest_bookmark(&mut self) {
+        let (page, _, y) = self.current_position();
+        let mut best: Option<(f64, i64)> = None;
+        for b in &self.bookmarks {
+            if b.page as usize == page {
+                let d = (b.y - y).abs() as f64;
+                if best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                    best = Some((d, b.id));
+                }
+            }
+        }
+        if let Some((_, id)) = best {
+            if self.db.delete_bookmark(id).is_ok() {
+                self.reload_annotations().ok();
+                self.status = "bookmark deleted".to_string();
+            }
+        } else {
+            self.status = "no bookmark on this page".to_string();
+        }
+    }
+
+    // ---------------------------------------------------------------- selectors
+
+    fn open_recent_selector(&mut self) {
+        let mut items = Vec::new();
+        if let Ok(recent) = self.db.recent(200) {
+            for rec in recent {
+                items.push(SelectorItem {
+                    label: rec.title,
+                    sub: rec.path.clone(),
+                    action: SelectorAction::OpenDoc(PathBuf::from(&rec.path)),
+                });
+            }
+        }
+        self.selector = Some(Selector {
+            kind: SelectorKind::Recent,
+            title: "Recent documents".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
+    fn open_bookmarks_selector(&mut self) {
+        let mut items = Vec::new();
+        for b in &self.bookmarks {
+            items.push(SelectorItem {
+                label: b.desc.clone(),
+                sub: format!("page {}", b.page + 1),
+                action: SelectorAction::GotoBookmark(b.id),
+            });
+        }
+        self.selector = Some(Selector {
+            kind: SelectorKind::Bookmarks,
+            title: "Bookmarks".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
+    fn open_highlights_selector(&mut self) {
+        let mut items = Vec::new();
+        for h in &self.highlights {
+            let preview = if h.text.len() > 90 {
+                format!("{}…", &h.text[..90])
+            } else {
+                h.text.clone()
+            };
+            items.push(SelectorItem {
+                label: preview,
+                sub: format!("page {} · type {}", h.page + 1, h.kind),
+                action: SelectorAction::GotoHighlight(h.id),
+            });
+        }
+        self.selector = Some(Selector {
+            kind: SelectorKind::Highlights,
+            title: "Highlights".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
+    fn update_selector_filter(&mut self) {
+        let Some(sel) = &mut self.selector else {
+            return;
+        };
+        sel.haystacks = sel
+            .items
+            .iter()
+            .map(|i| format!("{} {}", i.label, i.sub))
+            .collect();
+        let pattern = Pattern::new(
+            &sel.query,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let scored = pattern.match_list(sel.haystacks.iter(), &mut matcher);
+        let mut map = HashMap::new();
+        for (i, hay) in sel.haystacks.iter().enumerate() {
+            map.insert(hay.as_str(), i);
+        }
+        sel.order = scored
+            .into_iter()
+            .filter_map(|(hay, _)| map.get(hay.as_str()).copied())
+            .collect();
+        if sel.order.is_empty() {
+            sel.order = (0..sel.items.len()).collect();
+        }
+        sel.selected = sel.selected.min(sel.order.len().saturating_sub(1));
+    }
+
+    fn activate_selector(&mut self) {
+        let Some(sel) = self.selector.take() else {
+            return;
+        };
+        let Some(&idx) = sel.order.get(sel.selected) else {
+            return;
+        };
+        let action = sel.items[idx].action.clone();
+        match action {
+            SelectorAction::OpenDoc(path) => {
+                if let Err(e) = self.open_document(&path) {
+                    self.status = format!("open failed: {e}");
+                }
+            }
+            SelectorAction::GotoBookmark(id) => {
+                if let Some(b) = self.bookmarks.iter().find(|b| b.id == id).cloned() {
+                    self.scroll_to(b.page as usize, b.x, b.y);
+                    self.status = format!("bookmark: {}", b.desc);
+                }
+            }
+            SelectorAction::GotoHighlight(id) => {
+                if let Some(h) = self.highlights.iter().find(|h| h.id == id).cloned() {
+                    self.selected_highlight = Some(id);
+                    let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
+                    self.scroll_to(h.page as usize, 0.0, top.max(0.0) - 40.0);
+                    self.status = "highlight selected — dh to delete".to_string();
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- drawing
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_events(&ctx);
+        if self.open_dialog {
+            self.open_dialog = false;
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .pick_file()
+            {
+                if let Err(e) = self.open_document(&path) {
+                    self.status = format!("open failed: {e}");
+                }
+            }
+        }
+
+        self.viewport = ui.available_size();
+        egui::CentralPanel::default().show(ui, |ui| {
+            let rect = ui.clip_rect();
+            ui.painter().rect_filled(rect, 0.0, Color32::from_gray(24));
+
+            if self.doc.is_none() {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "foliokey — press o to open a PDF, O for recent documents, ? for help",
+                    egui::FontId::proportional(18.0),
+                    Color32::LIGHT_GRAY,
+                );
+            } else {
+                self.draw_pages(ui);
+            }
+            let painter = ui.painter();
+            self.draw_status(painter, rect);
+            if let Some(prompt) = &self.prompt {
+                self.draw_prompt(painter, rect, prompt);
+            }
+        });
+
+        self.draw_selectors(&ctx);
+        self.draw_help(&ctx);
+        if self.last_save.elapsed().as_secs() > 5 {
+            self.persist();
+        }
+    }
+
+    fn draw_pages(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &self.doc else { return };
+        let first = self.page_at_y(self.offset_y).saturating_sub(1);
+        let last = (first + (self.viewport.y / (600.0 * self.zoom) + 4.0) as usize)
+            .min(doc.page_count.saturating_sub(1));
+
+        for page in first..=last {
+            let Some(prect) = self.page_rect(page) else {
+                continue;
+            };
+            let key = texture_key(page, self.zoom);
+            if !self.textures.contains_key(&key) {
+                match self.render_texture(ui.ctx(), page, self.zoom) {
+                    Ok(handle) => {
+                        self.textures.insert(key, handle);
+                        self.texture_order.push(key);
+                        while self.texture_order.len() > MAX_CACHED_TEXTURES {
+                            if let Some(old) = self.texture_order.first().copied() {
+                                self.textures.remove(&old);
+                            }
+                            self.texture_order.remove(0);
+                        }
+                    }
+                    Err(e) => {
+                        self.status = format!("render error: {e}");
+                        continue;
+                    }
+                }
+            }
+            let tex = &self.textures[&key];
+            ui.painter().image(
+                tex.id(),
+                prect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            ui.painter().rect_stroke(
+                prect,
+                0.0,
+                (1.0, Color32::from_gray(80)),
+                egui::StrokeKind::Outside,
+            );
+
+            self.draw_overlays(ui.painter(), page, prect);
+            self.handle_page_interaction(ui, page, prect);
+        }
+    }
+
+    fn render_texture(&self, ctx: &egui::Context, page: usize, zoom: f32) -> Result<TextureHandle> {
+        let doc = self.doc.as_ref().context("no document")?;
+        let (rgba, w, h) = doc.render_rgba(page, zoom)?;
+        let mut image = ColorImage::new(
+            [w as usize, h as usize],
+            vec![Color32::WHITE; w as usize * h as usize],
+        );
+        for (i, px) in image.pixels.iter_mut().enumerate() {
+            let s = i * 4;
+            *px = Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2]);
+        }
+        Ok(ctx.load_texture(
+            format!("foliokey-page-{page}-{}", zoom.to_bits()),
+            image,
+            TextureOptions::LINEAR,
+        ))
+    }
+
+    fn draw_overlays(&self, painter: &Painter, page: usize, prect: Rect) {
+        for h in &self.highlights {
+            if h.page as usize != page {
+                continue;
+            }
+            let base = color_for_kind(&h.kind);
+            let fill = Color32::from_rgba_premultiplied(base.r(), base.g(), base.b(), 70);
+            for (x0, y0, x1, y1) in &h.rects {
+                let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
+                painter.rect_filled(r, 1.0, fill);
+                if self.selected_highlight == Some(h.id) {
+                    painter.rect_stroke(r, 1.0, (1.5, Color32::WHITE), egui::StrokeKind::Outside);
+                }
+            }
+        }
+
+        for (i, hit) in self.search.hits.iter().enumerate() {
+            if hit.page != page {
+                continue;
+            }
+            let r = pdf_rect_to_screen(
+                prect,
+                hit.rect.x0,
+                hit.rect.y0,
+                hit.rect.x1,
+                hit.rect.y1,
+                self.zoom,
+            );
+            let color = if i == self.search.current {
+                Color32::from_rgba_premultiplied(255, 140, 0, 130)
+            } else {
+                Color32::from_rgba_premultiplied(255, 220, 0, 70)
+            };
+            painter.rect_filled(r, 1.0, color);
+        }
+
+        if let Some(sel) = self.selection {
+            if sel.page == page {
+                let r = Rect::from_min_max(sel.start, sel.end);
+                painter.rect_filled(r, 0.0, Color32::from_rgba_premultiplied(80, 160, 255, 70));
+                painter.rect_stroke(
+                    r,
+                    0.0,
+                    (1.0, Color32::LIGHT_BLUE),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+
+        for mark in &self.marks {
+            if mark.page as usize != page {
+                continue;
+            }
+            let pos = Pos2::new(prect.max.x - 10.0, prect.min.y + mark.y * self.zoom - 6.0);
+            painter.circle_filled(pos, 9.0, Color32::from_rgba_premultiplied(0, 0, 0, 150));
+            painter.text(
+                pos,
+                Align2::CENTER_CENTER,
+                mark.symbol.clone(),
+                egui::FontId::proportional(12.0),
+                Color32::YELLOW,
+            );
+        }
+
+        for bm in &self.bookmarks {
+            if bm.page as usize != page {
+                continue;
+            }
+            let pos = Pos2::new(prect.min.x + 10.0, prect.min.y + bm.y * self.zoom);
+            painter.rect_filled(
+                Rect::from_center_size(pos, Vec2::new(6.0, 18.0)),
+                1.0,
+                Color32::from_rgb(255, 120, 40),
+            );
+        }
+    }
+
+    fn handle_page_interaction(&mut self, ui: &mut egui::Ui, page: usize, prect: Rect) {
+        let id = ui.scope_id().with(("foliokey-page", page));
+        let response = ui.interact(prect, id, Sense::click_and_drag());
+        if response.drag_started() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.selection = Some(Selection {
+                    page,
+                    start: pos,
+                    end: pos,
+                });
+            }
+        } else if let Some(s) = &mut self.selection {
+            if s.page == page {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    s.end = pos;
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.finalize_selection();
+            return;
+        }
+        if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let x = (pos.x - prect.min.x) / self.zoom;
+                let y = (pos.y - prect.min.y) / self.zoom;
+                let mut found = None;
+                for h in &self.highlights {
+                    if h.page as usize != page {
+                        continue;
+                    }
+                    if h.rects
+                        .iter()
+                        .any(|(x0, y0, x1, y1)| *x0 <= x && x <= *x1 && *y0 <= y && y <= *y1)
+                    {
+                        found = Some(h.id);
+                        break;
+                    }
+                }
+                if let Some(id) = found {
+                    self.selected_highlight = Some(id);
+                    self.status = "highlight selected — dh to delete".to_string();
+                }
+            }
+        }
+    }
+
+    fn draw_status(&self, painter: &Painter, rect: Rect) {
+        let h = 26.0;
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.min.x, rect.max.y - h),
+            Vec2::new(rect.width(), h),
+        );
+        painter.rect_filled(bar, 0.0, Color32::from_gray(16));
+        let (page, _, _) = self.current_position();
+        let mut text = format!(
+            "foliokey  ·  page {}/{}  ·  {}%  ·  {}",
+            page + 1,
+            self.doc.as_ref().map(|d| d.page_count).unwrap_or(0),
+            (self.zoom * 100.0) as i32,
+            self.status
+        );
+        if !self.keymap.pending().is_empty() {
+            text.push_str(&format!("  ·  key: {}", self.keymap.pending()));
+        }
+        if self.count > 0 {
+            text.push_str(&format!("  ·  count: {}", self.count));
+        }
+        painter.text(
+            bar.min + Vec2::new(10.0, 5.0),
+            Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(13.0),
+            Color32::LIGHT_GRAY,
+        );
+    }
+
+    fn draw_prompt(&self, painter: &Painter, rect: Rect, prompt: &Prompt) {
+        let h = 30.0;
+        let r = Rect::from_min_size(
+            Pos2::new(rect.min.x, rect.max.y - 26.0 - h),
+            Vec2::new(rect.width(), h),
+        );
+        painter.rect_filled(r, 0.0, Color32::from_gray(10));
+        let text = format!("{} {}_", prompt.label, prompt.text);
+        painter.text(
+            r.min + Vec2::new(10.0, 5.0),
+            Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(16.0),
+            Color32::from_rgb(160, 230, 255),
+        );
+    }
+
+    fn draw_selectors(&mut self, ctx: &egui::Context) {
+        let Some(sel) = &self.selector else { return };
+        let title = sel.title.clone();
+        let query = sel.query.clone();
+        let order = sel.order.clone();
+        let selected = sel.selected;
+        let labels: Vec<String> = order
+            .iter()
+            .map(|&idx| format!("{}\n{}", sel.items[idx].label, sel.items[idx].sub))
+            .collect();
+
+        let mut open = true;
+        let mut clicked_row = None;
+        egui::Window::new(title)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_size(Vec2::new(560.0, 420.0))
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("filter:");
+                    ui.label(egui::RichText::new(format!("{}_", query)).monospace());
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (row, label) in labels.iter().enumerate() {
+                        if ui
+                            .selectable_label(row == selected, label.clone())
+                            .clicked()
+                        {
+                            clicked_row = Some(row);
+                        }
+                    }
+                });
+            });
+
+        if let Some(row) = clicked_row {
+            if let Some(selector) = &mut self.selector {
+                selector.selected = row;
+            }
+            self.activate_selector();
+        } else if !open {
+            self.selector = None;
+        }
+    }
+
+    fn draw_help(&mut self, ctx: &egui::Context) {
+        if !self.show_help {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("foliokey help")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_size(Vec2::new(480.0, 420.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Navigation");
+                for line in [
+                    "gg / G        beginning / end (150gg -> page 150)",
+                    "<space>       screen down (S-space = up)",
+                    "n / N         next / previous search result",
+                    "= / -         zoom in / out",
+                    "o / O         open file / recent documents",
+                    "m / `         set / jump to mark (uppercase = global)",
+                    "b / gb / db   bookmark / list / delete",
+                    "h<a-z>        highlight selected text with type",
+                    "gh / dh       highlight list / delete selected",
+                    "/             search",
+                    "?             toggle this help",
+                    "<C-q>         quit",
+                ] {
+                    ui.monospace(line);
+                }
+                ui.separator();
+                ui.label("Drag over text to select words, then press h and a letter.");
+            });
+        if !open {
+            self.show_help = false;
+        }
+    }
+}
+
+impl eframe::App for FoliokeyApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
+        self.ui(ui, frame);
+    }
+
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.persist();
+    }
+}
+
+fn digit_from_key(key: egui::Key) -> Option<usize> {
+    use egui::Key;
+    Some(match key {
+        Key::Num0 => 0,
+        Key::Num1 => 1,
+        Key::Num2 => 2,
+        Key::Num3 => 3,
+        Key::Num4 => 4,
+        Key::Num5 => 5,
+        Key::Num6 => 6,
+        Key::Num7 => 7,
+        Key::Num8 => 8,
+        Key::Num9 => 9,
+        _ => return None,
+    })
+}
+
+fn texture_key(page: usize, zoom: f32) -> u64 {
+    ((page as u64) << 32) | (zoom.to_bits() as u64)
+}
+
+fn pdf_rect_to_screen(prect: Rect, x0: f32, y0: f32, x1: f32, y1: f32, zoom: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(prect.min.x + x0 * zoom, prect.min.y + y0 * zoom),
+        Pos2::new(prect.min.x + x1 * zoom, prect.min.y + y1 * zoom),
+    )
+}
+
+fn color_for_kind(kind: &str) -> Color32 {
+    let ch = kind.chars().next().unwrap_or('a').to_ascii_lowercase();
+    let idx = (ch as u8).saturating_sub(b'a') as usize % 8;
+    let colors = [
+        (240, 163, 255),
+        (0, 117, 219),
+        (153, 64, 0),
+        (77, 0, 92),
+        (26, 26, 26),
+        (0, 92, 48),
+        (43, 207, 71),
+        (255, 204, 153),
+    ];
+    let (r, g, b) = colors[idx];
+    Color32::from_rgb(r, g, b)
+}

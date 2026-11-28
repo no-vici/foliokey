@@ -1,0 +1,7 @@
+/target/
+/pkg/
+/src/cargo-home/
+/src/target/
+/src/foliokey-*/
+*.tar.gz
+*.pkg.tar.zst

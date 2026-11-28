@@ -1,0 +1,340 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use egui::{Key, Modifiers};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Stroke {
+    pub key: Key,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+impl Stroke {
+    pub fn from_event(key: Key, m: Modifiers) -> Self {
+        Self {
+            key,
+            ctrl: m.ctrl,
+            shift: m.shift,
+            alt: m.alt,
+            meta: m.mac_cmd,
+        }
+    }
+
+    fn parse_token(token: &str) -> Option<Self> {
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut alt = false;
+        let mut meta = false;
+        let body_storage: String;
+        let body: &str = if token.starts_with('<') && token.ends_with('>') {
+            let inner = &token[1..token.len() - 1];
+            let mut parts = inner.split('-').collect::<Vec<_>>();
+            while let Some(first) = parts.first().copied() {
+                match first {
+                    "C" => ctrl = true,
+                    "S" => shift = true,
+                    "A" => alt = true,
+                    "M" => meta = true,
+                    _ => break,
+                }
+                parts.remove(0);
+            }
+            body_storage = parts.join("-");
+            &body_storage
+        } else {
+            if token.chars().count() == 1 && token.chars().next().unwrap().is_uppercase() {
+                shift = true;
+            }
+            token
+        };
+
+        let lower = body.to_ascii_lowercase();
+        let key = match lower.as_str() {
+            "space" => Key::Space,
+            "tab" => Key::Tab,
+            "enter" | "return" => Key::Enter,
+            "esc" | "escape" => Key::Escape,
+            "backspace" => Key::Backspace,
+            "up" => Key::ArrowUp,
+            "down" => Key::ArrowDown,
+            "left" => Key::ArrowLeft,
+            "right" => Key::ArrowRight,
+            "pageup" => Key::PageUp,
+            "pagedown" => Key::PageDown,
+            "home" => Key::Home,
+            "end" => Key::End,
+            _ if lower.starts_with('f') && lower.len() > 1 => {
+                match Key::from_name(&format!("F{}", &lower[1..])) {
+                    Some(key) => key,
+                    None => Key::from_name(body)?,
+                }
+            }
+            _ => Key::from_name(body)?,
+        };
+        Some(Self {
+            key,
+            ctrl,
+            shift,
+            alt,
+            meta,
+        })
+    }
+
+    fn label(&self) -> String {
+        let mut s = String::new();
+        if self.ctrl {
+            s.push_str("C-");
+        }
+        if self.shift {
+            s.push_str("S-");
+        }
+        if self.alt {
+            s.push_str("A-");
+        }
+        s.push_str(self.key.name());
+        s
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    GotoBeginning,
+    GotoEnd,
+    GotoPage,
+    ScreenDown,
+    ScreenUp,
+    ScrollDown,
+    ScrollUp,
+    NextPage,
+    PrevPage,
+    ScrollLeft,
+    ScrollRight,
+    ZoomIn,
+    ZoomOut,
+    FitWidth,
+    OpenDocument,
+    OpenRecent,
+    Search,
+    NextItem,
+    PrevItem,
+    AddBookmark,
+    ShowBookmarks,
+    DeleteBookmark,
+    SetMark,
+    GotoMark,
+    AddHighlight,
+    ShowHighlights,
+    DeleteHighlight,
+    Help,
+    Quit,
+}
+
+impl Command {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "goto_beginning" => Self::GotoBeginning,
+            "goto_end" => Self::GotoEnd,
+            "goto_page" => Self::GotoPage,
+            "screen_down" => Self::ScreenDown,
+            "screen_up" => Self::ScreenUp,
+            "scroll_down" => Self::ScrollDown,
+            "scroll_up" => Self::ScrollUp,
+            "next_page" => Self::NextPage,
+            "prev_page" => Self::PrevPage,
+            "scroll_left" => Self::ScrollLeft,
+            "scroll_right" => Self::ScrollRight,
+            "zoom_in" => Self::ZoomIn,
+            "zoom_out" => Self::ZoomOut,
+            "fit_width" => Self::FitWidth,
+            "open_document" => Self::OpenDocument,
+            "open_recent" => Self::OpenRecent,
+            "search" => Self::Search,
+            "next_item" => Self::NextItem,
+            "prev_item" => Self::PrevItem,
+            "add_bookmark" => Self::AddBookmark,
+            "show_bookmarks" => Self::ShowBookmarks,
+            "delete_bookmark" => Self::DeleteBookmark,
+            "set_mark" => Self::SetMark,
+            "goto_mark" => Self::GotoMark,
+            "add_highlight" => Self::AddHighlight,
+            "show_highlights" => Self::ShowHighlights,
+            "delete_highlight" => Self::DeleteHighlight,
+            "help" => Self::Help,
+            "quit" => Self::Quit,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Node {
+    command: Option<Command>,
+    children: HashMap<Stroke, Node>,
+}
+
+pub struct Keymap {
+    root: Node,
+    current: Vec<Stroke>,
+}
+
+impl Keymap {
+    pub fn load(path: &Path) -> Self {
+        let text = fs::read_to_string(path)
+            .unwrap_or_else(|_| include_str!("../config/keys.config").to_string());
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut root = Node::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut pieces = line.split_whitespace();
+            let Some(name) = pieces.next() else { continue };
+            let Some(command) = Command::from_name(name) else {
+                log::warn!("unknown foliokey command in keymap: {name}");
+                continue;
+            };
+            let keyseq = pieces.collect::<Vec<_>>().join(" ");
+            let strokes = parse_strokes(&keyseq);
+            if strokes.is_empty() {
+                log::warn!("empty key sequence for {name}");
+                continue;
+            }
+            let mut node = &mut root;
+            for stroke in strokes {
+                node = node.children.entry(stroke).or_default();
+            }
+            node.command = Some(command);
+        }
+        Self {
+            root,
+            current: Vec::new(),
+        }
+    }
+
+    /// Feed one stroke. Returns a command and the repeat count when a leaf is reached.
+    pub fn handle(&mut self, stroke: Stroke, count: usize) -> Option<(Command, usize)> {
+        let node = if self.current.is_empty() {
+            self.root.children.get(&stroke)
+        } else {
+            let mut node = &self.root;
+            for s in &self.current {
+                let Some(next) = node.children.get(s) else {
+                    self.current.clear();
+                    return None;
+                };
+                node = next;
+            }
+            node.children.get(&stroke)
+        };
+
+        match node {
+            Some(node) => {
+                self.current.push(stroke);
+                if let Some(command) = node.command {
+                    self.current.clear();
+                    Some((command, count.max(1)))
+                } else {
+                    None
+                }
+            }
+            None => {
+                self.current.clear();
+                None
+            }
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.current.clear();
+    }
+
+    pub fn pending(&self) -> String {
+        self.current
+            .iter()
+            .map(|s| s.label())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+fn parse_strokes(seq: &str) -> Vec<Stroke> {
+    let bytes = seq.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'<' {
+            if let Some(end_rel) = seq[i..].find('>') {
+                let end = i + end_rel;
+                let token = &seq[i..=end];
+                if let Some(stroke) = Stroke::parse_token(token) {
+                    out.push(stroke);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        let ch = seq[i..].chars().next().unwrap();
+        let token = ch.to_string();
+        if let Some(stroke) = Stroke::parse_token(&token) {
+            out.push(stroke);
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke(key: Key, ctrl: bool, shift: bool) -> Stroke {
+        Stroke {
+            key,
+            ctrl,
+            shift,
+            alt: false,
+            meta: false,
+        }
+    }
+
+    #[test]
+    fn parses_default_keymap() {
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        let g = stroke(Key::G, false, false);
+        assert!(map.handle(g, 0).is_none(), "gg needs two keys");
+        assert_eq!(map.handle(g, 0), Some((Command::GotoBeginning, 1)));
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        let space = stroke(Key::Space, false, false);
+        let s_space = stroke(Key::Space, false, true);
+        assert_eq!(map.handle(space, 2), Some((Command::ScreenDown, 2)));
+        assert_eq!(map.handle(s_space, 0), Some((Command::ScreenUp, 1)));
+
+        let j = stroke(Key::J, false, false);
+        let k = stroke(Key::K, false, false);
+        assert_eq!(map.handle(j, 3), Some((Command::ScrollDown, 3)));
+        assert_eq!(map.handle(k, 0), Some((Command::ScrollUp, 1)));
+    }
+
+    #[test]
+    fn parses_named_keys() {
+        let home = Stroke::parse_token("<home>").unwrap();
+        assert_eq!(home.key, Key::Home);
+        let cq = Stroke::parse_token("<C-q>").unwrap();
+        assert_eq!((cq.key, cq.ctrl), (Key::Q, true));
+        let f9 = Stroke::parse_token("<f9>").unwrap();
+        assert_eq!(f9.key, Key::F9);
+    }
+}

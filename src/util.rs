@@ -1,0 +1,76 @@
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use md5::{Digest, Md5};
+
+pub fn config_dir() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("foliokey")
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("foliokey")
+}
+
+pub fn database_path() -> PathBuf {
+    data_dir().join("foliokey.db")
+}
+
+pub fn keymap_path() -> PathBuf {
+    config_dir().join("keys.config")
+}
+
+/// Ensure the user keymap exists, seeding it from the shipped default.
+pub fn ensure_keymap() -> Result<()> {
+    let path = keymap_path();
+    if path.exists() {
+        // Older configs predate j/k. Add the bindings only if neither key is
+        // already bound, so custom keymaps are left alone.
+        let text = std::fs::read_to_string(&path)?;
+        let jk_bound = text.lines().any(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return false;
+            }
+            let mut parts = line.split_whitespace();
+            parts.next(); // command name
+            parts.any(|token| token == "j" || token == "k")
+        });
+        if !jk_bound && !text.contains("foliokey: j/k line scrolling") {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
+            writeln!(f, "\n# foliokey: j/k line scrolling")?;
+            writeln!(f, "scroll_down         j")?;
+            writeln!(f, "scroll_up           k")?;
+        }
+        return Ok(());
+    }
+    std::fs::create_dir_all(path.parent().context("no keymap parent")?)?;
+    let mut f = File::create(&path)?;
+    f.write_all(include_str!("../config/keys.config").as_bytes())?;
+    Ok(())
+}
+
+/// MD5 checksum, compatible with Sioyek's document identity scheme.
+pub fn checksum(path: &Path) -> Result<String> {
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut hasher = Md5::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+pub fn title_from_path(path: &Path) -> String {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("untitled")
+        .to_string()
+}
