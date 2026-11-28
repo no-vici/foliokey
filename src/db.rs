@@ -146,6 +146,17 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Keep a document's identity when its file is rewritten (e.g. recompiled
+    /// from LaTeX/ConTeXt), so marks and highlights survive an auto-reload.
+    pub fn refresh_checksum(&self, path: &Path, checksum: &str) -> Result<()> {
+        let path_s = path.to_string_lossy().to_string();
+        self.conn.execute(
+            "UPDATE documents SET checksum=?2 WHERE path=?1",
+            params![path_s, checksum],
+        )?;
+        Ok(())
+    }
+
     pub fn document_by_id(&self, id: i64) -> Result<Option<DocRecord>> {
         self.conn
             .query_row(

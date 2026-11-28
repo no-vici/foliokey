@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Foliokey
+Comment=Keyboard-first PDF reader
+Exec=foliokey %f
+Icon=foliokey
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupNotify=true

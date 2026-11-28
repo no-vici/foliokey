@@ -18,15 +18,17 @@
 Foliokey is a small Rust and egui PDF reader. It keeps the parts of Sioyek
 that matter most for reading papers: fast keyboard navigation, persistent
 marks, bookmarks, highlights and text search. Document identity uses an MD5
-checksum, so renaming a PDF keeps its position and annotations.
+checksum, so renaming a PDF keeps its position and annotations. If the file is
+recompiled, Foliokey reloads it automatically and keeps your place. You can also
+launch it with a file directly: \type{foliokey path/to/file.pdf}.
 
 \section{Basics}
 
 \startitemize
   \item Press \type{o} to open a PDF, or \type{O} for previously opened documents.
   \item Use the arrow keys to pan. \type{j} and \type{k} scroll in small steps; hold them for continuous scrolling.
-  \item \type{<space>} and \type{<S-space>} move one screen down and up. \type{<pagedown>} and \type{<pageup>} move to the next and previous page. \type{<C-pagedown>} and \type{<C-pageup>} do the same.
-  \item Press \type{-} to zoom out and \type{+} or \type{Shift+=} to zoom in. Plain \type{=} also works.
+  \item \type{<space>} and \type{<S-space>} move one screen down and up; \type{<C-d>} and \type{<C-u>} move half a screen. \type{<pagedown>} and \type{<pageup>} move to the next and previous page. \type{<C-pagedown>} and \type{<C-pageup>} do the same.
+  \item Press \type{-} to zoom out and \type{+} or \type{Shift+=} to zoom in. Plain \type{=} and \type{Ctrl+wheel} also work.
   \item \type{<f11>} toggles fullscreen. \type{<f8>} toggles dark mode.
   \item \type{<f9>} fits the page to the window width including white margins; \type{<f10>} fits while ignoring those margins.
   \item Enter \type{gg} to go to the first page. For a specific page use \type{[NUM]gg}, for example \type{31gg} jumps to page 31. \type{<home>} opens a page prompt.
@@ -82,7 +84,8 @@ still be run from the palette.
 \section{Highlights}
 
 \startitemize
-  \item Drag over text to select words, then press \type{h} followed by a lower-case letter. The letter is the highlight type; different types use different colors.
+  \item Drag over text to select words, then press \type{y} to copy them to the clipboard.
+  \item Press \type{h} followed by a lower-case letter to highlight the selected words. The letter is the highlight type; different types use different colors.
   \item \type{gh} lists highlights in the current document; \type{gH} lists highlights across all documents.
   \item Select a highlight in the list or click it on the page, then press \type{dh} to delete it.
 \stopitemize
@@ -118,6 +121,7 @@ moving a visual mark.
   \NC \type{[NUM]gg} \NC Jump to page number \NC\AR
   \NC \type{j} / \type{k} \NC Small scroll down / up \NC\AR
   \NC \type{<space>} / \type{<S-space>} \NC Screen down / up \NC\AR
+  \NC \type{<C-d>} / \type{<C-u>} \NC Half page down / up \NC\AR
   \NC \type{<pagedown>} / \type{<pageup>} \NC Next / previous page \NC\AR
   \NC \type{<backspace>} / \type{<C-left>} / \type{<C-right>} \NC History back / forward \NC\AR
   \NC \type{t} \NC Table of contents \NC\AR
@@ -127,6 +131,7 @@ moving a visual mark.
   \NC \type{m} / \type{`} \NC Set / jump to mark \NC\AR
   \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR
   \NC \type{h} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR
+  \NC \type{y} \NC Copy selected text \NC\AR
   \NC \type{+}, \type{=}, \type{-} \NC Zoom in / out \NC\AR
   \NC \type{<f8>} / \type{<f9>} / \type{<f10>} / \type{<f11>} \NC Dark mode / fit / fit no margins / fullscreen \NC\AR
   \NC \type{:} \NC Command palette \NC\AR

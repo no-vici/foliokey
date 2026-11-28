@@ -4,11 +4,15 @@ mod keymap;
 mod pdf;
 mod util;
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 use app::FoliokeyApp;
 
 fn main() -> Result<()> {
     env_logger::init();
+
+    let initial_file = std::env::args().nth(1).map(PathBuf::from);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -21,7 +25,7 @@ fn main() -> Result<()> {
     eframe::run_native(
         "foliokey",
         options,
-        Box::new(|_cc| Ok(Box::new(FoliokeyApp::new()?))),
+        Box::new(move |_cc| Ok(Box::new(FoliokeyApp::new(initial_file)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }

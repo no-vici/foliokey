@@ -61,97 +61,153 @@ pub fn load_dark_mode() -> bool {
 /// Ensure the user keymap exists, seeding it from the shipped default.
 pub fn ensure_keymap() -> Result<()> {
     let path = keymap_path();
-    if path.exists() {
-        // Older configs predate j/k and plain q. Add the bindings only where
-        // those keys are not already bound, so custom keymaps are left alone.
-        let text = std::fs::read_to_string(&path)?;
-        let bound = |target: &str| {
-            text.lines().any(|line| {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    return false;
-                }
-                let mut parts = line.split_whitespace();
-                parts.next(); // command name
-                parts.any(|token| token == target)
-            })
-        };
-        let mut additions = Vec::new();
-        if !bound("j") && !bound("k") && !text.contains("foliokey: j/k line scrolling") {
-            additions.push("scroll_down         j");
-            additions.push("scroll_up           k");
-        }
-        if !bound("q") && !text.contains("foliokey: plain q quit") {
-            additions.push("quit                q");
-        }
-        if !bound("+") && !bound("<S-=>") && !text.contains("foliokey: plus zoom") {
-            additions.push("zoom_in             +");
-            additions.push("zoom_in             <S-=>");
-        }
-        if !bound("<S-+>") && !text.contains("foliokey: shift plus zoom") {
-            additions.push("zoom_in             <S-+>");
-        }
-        if !bound("<C-pagedown>")
-            && !bound("<C-pageup>")
-            && !text.contains("foliokey: ctrl page keys")
-        {
-            additions.push("next_page           <C-pagedown>");
-            additions.push("prev_page           <C-pageup>");
-        }
-        if !bound("<f10>") && !bound("<f11>") && !text.contains("foliokey: f10 f11") {
-            additions.push("fit_width           <f10>");
-            additions.push("toggle_fullscreen   <f11>");
-        }
-        if !bound(":") && !bound("<S-:>") && !text.contains("foliokey: command palette") {
-            additions.push("command_palette     :");
-            additions.push("command_palette     <S-:>");
-        }
-        if !bound("<S-?>") && !text.contains("foliokey: shifted help key") {
-            additions.push("help                <S-?>");
-        }
-        if !bound("<C-f>") && !text.contains("foliokey: ctrl f search") {
-            additions.push("search              <C-f>");
-        }
-        if !bound("<C-p>") && !text.contains("foliokey: ctrl p print") {
-            additions.push("print               <C-p>");
-        }
-        if !bound("<end>") && !text.contains("foliokey: end key") {
-            additions.push("goto_end            <end>");
-        }
-        if !bound("t") && !text.contains("foliokey: toc key") {
-            additions.push("goto_toc            t");
-        }
-        if !bound("<backspace>") && !bound("<C-left>") && !text.contains("foliokey: history keys") {
-            additions.push("history_back        <backspace>");
-            additions.push("history_back        <C-left>");
-        }
-        if !bound("<C-right>") && !text.contains("foliokey: history forward") {
-            additions.push("history_forward     <C-right>");
-        }
-        if !text.contains("foliokey: f8 dark mode") {
-            additions.push("toggle_dark_mode    <f8>");
-        }
-        if !text.contains("foliokey: f10 no margins") {
-            additions.push("fit_width_no_margins <f10>");
-        }
-        if !bound("gB") && !text.contains("foliokey: global bookmarks") {
-            additions.push("show_all_bookmarks  gB");
-        }
-        if !bound("gH") && !text.contains("foliokey: global highlights") {
-            additions.push("show_all_highlights gH");
-        }
-        if !additions.is_empty() {
-            let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
-            writeln!(f, "\n# foliokey: added default bindings")?;
-            for line in additions {
-                writeln!(f, "{line}")?;
-            }
-        }
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent().context("no keymap parent")?)?;
+        std::fs::write(&path, include_str!("../config/keys.config"))?;
         return Ok(());
     }
-    std::fs::create_dir_all(path.parent().context("no keymap parent")?)?;
-    let mut f = File::create(&path)?;
-    f.write_all(include_str!("../config/keys.config").as_bytes())?;
+
+    // Inspect real bindings, not marker comments. This prevents a second
+    // launch from appending the same defaults again to an existing config.
+    let text = std::fs::read_to_string(&path)?;
+    let parsed: Vec<(&str, Vec<&str>)> = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let mut parts = line.split_whitespace();
+            let cmd = parts.next()?;
+            Some((cmd, parts.collect()))
+        })
+        .collect();
+
+    let has_binding = |cmd: &str, key: &str| {
+        parsed
+            .iter()
+            .any(|(name, keys)| *name == cmd && keys.iter().any(|k| *k == key))
+    };
+    let bound_except = |key: &str, except: &str| {
+        parsed
+            .iter()
+            .any(|(name, keys)| *name != except && keys.iter().any(|k| *k == key))
+    };
+    let mut additions: Vec<String> = Vec::new();
+    let mut add = |line: &str, cmd: &str, key: &str, except: &str| {
+        if !has_binding(cmd, key) && !bound_except(key, except) {
+            additions.push(line.to_string());
+        }
+    };
+
+    add("goto_beginning      gg", "goto_beginning", "gg", "");
+    add("goto_end            G", "goto_end", "G", "");
+    add("goto_end            <end>", "goto_end", "<end>", "");
+    add("goto_page           <home>", "goto_page", "<home>", "");
+    add("goto_toc            t", "goto_toc", "t", "");
+    add("screen_down         <space>", "screen_down", "<space>", "");
+    add(
+        "screen_up           <S-space>",
+        "screen_up",
+        "<S-space>",
+        "",
+    );
+    add("half_page_down      <C-d>", "half_page_down", "<C-d>", "");
+    add("half_page_up        <C-u>", "half_page_up", "<C-u>", "");
+    add("scroll_down         j", "scroll_down", "j", "");
+    add("scroll_up           k", "scroll_up", "k", "");
+    add(
+        "next_page           <pagedown>",
+        "next_page",
+        "<pagedown>",
+        "",
+    );
+    add(
+        "next_page           <C-pagedown>",
+        "next_page",
+        "<C-pagedown>",
+        "",
+    );
+    add("prev_page           <pageup>", "prev_page", "<pageup>", "");
+    add(
+        "prev_page           <C-pageup>",
+        "prev_page",
+        "<C-pageup>",
+        "",
+    );
+    add(
+        "history_back        <backspace>",
+        "history_back",
+        "<backspace>",
+        "",
+    );
+    add(
+        "history_back        <C-left>",
+        "history_back",
+        "<C-left>",
+        "",
+    );
+    add(
+        "history_forward     <C-right>",
+        "history_forward",
+        "<C-right>",
+        "",
+    );
+    add("scroll_left         <left>", "scroll_left", "<left>", "");
+    add("scroll_right        <right>", "scroll_right", "<right>", "");
+    add("zoom_in             =", "zoom_in", "=", "");
+    add("zoom_in             +", "zoom_in", "+", "");
+    add("zoom_in             <S-=>", "zoom_in", "<S-=>", "");
+    add("zoom_in             <S-+>", "zoom_in", "<S-+>", "");
+    add("zoom_out            -", "zoom_out", "-", "");
+    add("fit_width           <f9>", "fit_width", "<f9>", "");
+    // Older configs wrongly mapped F10 to fit_width; append the correct one
+    // so the later binding wins without deleting a user's custom line.
+    add(
+        "fit_width_no_margins <f10>",
+        "fit_width_no_margins",
+        "<f10>",
+        "fit_width",
+    );
+    add(
+        "toggle_fullscreen   <f11>",
+        "toggle_fullscreen",
+        "<f11>",
+        "",
+    );
+    add("toggle_dark_mode    <f8>", "toggle_dark_mode", "<f8>", "");
+    add("open_document       o", "open_document", "o", "");
+    add("open_recent         O", "open_recent", "O", "");
+    add("print               <C-p>", "print", "<C-p>", "");
+    add("search              /", "search", "/", "");
+    add("search              <C-f>", "search", "<C-f>", "");
+    add("next_item           n", "next_item", "n", "");
+    add("prev_item           N", "prev_item", "N", "");
+    add("add_bookmark        b", "add_bookmark", "b", "");
+    add("show_bookmarks      gb", "show_bookmarks", "gb", "");
+    add("show_all_bookmarks  gB", "show_all_bookmarks", "gB", "");
+    add("delete_bookmark     db", "delete_bookmark", "db", "");
+    add("set_mark            m", "set_mark", "m", "");
+    add("goto_mark           `", "goto_mark", "`", "");
+    add("add_highlight       h", "add_highlight", "h", "");
+    add("show_highlights     gh", "show_highlights", "gh", "");
+    add("show_all_highlights gH", "show_all_highlights", "gH", "");
+    add("delete_highlight    dh", "delete_highlight", "dh", "");
+    add("yank                y", "yank", "y", "");
+    add("command_palette     :", "command_palette", ":", "");
+    add("command_palette     <S-:>", "command_palette", "<S-:>", "");
+    add("help                ?", "help", "?", "");
+    add("help                <S-?>", "help", "<S-?>", "");
+    add("quit                q", "quit", "q", "");
+    add("quit                <C-q>", "quit", "<C-q>", "");
+
+    if !additions.is_empty() {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(f, "\n# foliokey: added default bindings")?;
+        for line in additions {
+            writeln!(f, "{line}")?;
+        }
+    }
     Ok(())
 }
 

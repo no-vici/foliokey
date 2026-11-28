@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use eframe::Frame;
 use egui::{
     Align2, Color32, ColorImage, Painter, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2,
@@ -27,6 +29,12 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("goto_toc", "t · table of contents", Command::GotoToc),
     ("screen_down", "<space> · screen down", Command::ScreenDown),
     ("screen_up", "<S-space> · screen up", Command::ScreenUp),
+    (
+        "half_page_down",
+        "<C-d> · half page down",
+        Command::HalfPageDown,
+    ),
+    ("half_page_up", "<C-u> · half page up", Command::HalfPageUp),
     ("scroll_down", "j · small scroll down", Command::ScrollDown),
     ("scroll_up", "k · small scroll up", Command::ScrollUp),
     ("next_page", "<pagedown> / <C-pagedown>", Command::NextPage),
@@ -99,6 +107,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "dh · delete selected",
         Command::DeleteHighlight,
     ),
+    ("yank", "y · copy selected text", Command::Yank),
     ("help", "? · help", Command::Help),
     ("quit", "q / <C-q>", Command::Quit),
 ];
@@ -151,6 +160,103 @@ impl Default for PrintDialog {
             error: None,
         }
     }
+}
+
+enum RenderMsg {
+    OpenDoc {
+        gen: u64,
+        path: PathBuf,
+    },
+    RenderPage {
+        gen: u64,
+        key: u64,
+        page: usize,
+        zoom: f32,
+        dark_mode: bool,
+        ctx: egui::Context,
+    },
+}
+
+struct RenderResult {
+    gen: u64,
+    key: u64,
+    page: usize,
+    zoom: f32,
+    dark_mode: bool,
+    image: Result<ColorImage, String>,
+}
+
+/// MuPDF rendering happens on a dedicated thread so zooming and scrolling
+/// stay responsive on very large pages.
+fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
+    let (req_tx, req_rx) = mpsc::channel::<RenderMsg>();
+    let (res_tx, res_rx) = mpsc::channel::<RenderResult>();
+
+    thread::spawn(move || {
+        let mut worker_doc: Option<PdfDocument> = None;
+        let mut current_gen = 0u64;
+
+        while let Ok(msg) = req_rx.recv() {
+            match msg {
+                RenderMsg::OpenDoc { gen, path } => {
+                    current_gen = gen;
+                    worker_doc = PdfDocument::open(&path).ok();
+                }
+                RenderMsg::RenderPage {
+                    gen,
+                    key,
+                    page,
+                    zoom,
+                    dark_mode,
+                    ctx,
+                } => {
+                    if gen != current_gen {
+                        continue;
+                    }
+                    let image = match &worker_doc {
+                        Some(doc) => doc
+                            .render_rgba(page, zoom)
+                            .map(|(rgba, w, h)| {
+                                let w = w as usize;
+                                let h = h as usize;
+                                let mut image =
+                                    ColorImage::new([w, h], vec![Color32::WHITE; w * h]);
+                                for (i, px) in image.pixels.iter_mut().enumerate() {
+                                    let s = i * 4;
+                                    *px = if dark_mode {
+                                        Color32::from_rgb(
+                                            255 - rgba[s],
+                                            255 - rgba[s + 1],
+                                            255 - rgba[s + 2],
+                                        )
+                                    } else {
+                                        Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2])
+                                    };
+                                }
+                                image
+                            })
+                            .map_err(|e| e.to_string()),
+                        None => Err("document not loaded in render worker".to_string()),
+                    };
+                    if res_tx
+                        .send(RenderResult {
+                            gen,
+                            key,
+                            page,
+                            zoom,
+                            dark_mode,
+                            image,
+                        })
+                        .is_ok()
+                    {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    });
+
+    (req_tx, res_rx)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,7 +335,19 @@ pub struct FoliokeyApp {
     doc: Option<PdfDocument>,
     doc_id: Option<i64>,
     doc_path: Option<PathBuf>,
+    doc_mtime: Option<SystemTime>,
+    last_reload_check: Instant,
 
+    // Cached geometry: rebuilt only on open/zoom, not every frame.
+    page_tops: Vec<f32>,
+    page_scaled_sizes: Vec<(f32, f32)>,
+    total_doc_height: f32,
+
+    // Background MuPDF rendering.
+    doc_gen: u64,
+    render_tx: Sender<RenderMsg>,
+    render_rx: Receiver<RenderResult>,
+    pending_renders: HashSet<u64>,
     textures: HashMap<u64, TextureHandle>,
     texture_order: Vec<u64>,
 
@@ -251,6 +369,7 @@ pub struct FoliokeyApp {
     selection_text: String,
     selection_rects: Vec<(f32, f32, f32, f32)>,
     selected_highlight: Option<i64>,
+    pending_yank: bool,
 
     status: String,
     show_help: bool,
@@ -268,17 +387,27 @@ pub struct FoliokeyApp {
 }
 
 impl FoliokeyApp {
-    pub fn new() -> Result<Self> {
+    pub fn new(initial_file: Option<PathBuf>) -> Result<Self> {
         ensure_keymap()?;
         ensure_prefs()?;
         let dark_mode = load_dark_mode();
         let db = Db::open()?;
+        let (render_tx, render_rx) = spawn_render_worker();
         let mut app = Self {
             keymap: Keymap::load(&keymap_path()),
             db,
             doc: None,
             doc_id: None,
             doc_path: None,
+            doc_mtime: None,
+            last_reload_check: Instant::now(),
+            page_tops: Vec::new(),
+            page_scaled_sizes: Vec::new(),
+            total_doc_height: 0.0,
+            doc_gen: 0,
+            render_tx,
+            render_rx,
+            pending_renders: HashSet::new(),
             textures: HashMap::new(),
             texture_order: Vec::new(),
             zoom: 1.0,
@@ -297,6 +426,7 @@ impl FoliokeyApp {
             selection_text: String::new(),
             selection_rects: Vec::new(),
             selected_highlight: None,
+            pending_yank: false,
             status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
             show_help: false,
             open_dialog: false,
@@ -311,7 +441,15 @@ impl FoliokeyApp {
             history_index: 0,
             last_save: Instant::now(),
         };
-        if let Some(recent) = app.db.recent(1)?.into_iter().next() {
+        if let Some(path) = initial_file {
+            match app.open_document(&path) {
+                Ok(()) => {
+                    let entry = app.current_entry();
+                    app.push_history(entry);
+                }
+                Err(e) => app.status = format!("open failed: {e}"),
+            }
+        } else if let Some(recent) = app.db.recent(1)?.into_iter().next() {
             let path = PathBuf::from(&recent.path);
             if path.exists() {
                 app.open_document(&path)?;
@@ -325,38 +463,39 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- geometry
 
-    fn page_layout(&self) -> Vec<(f32, f32, f32)> {
+    /// Recompute page offsets after opening a file or changing zoom.
+    fn rebuild_layout(&mut self) {
+        self.page_tops.clear();
+        self.page_scaled_sizes.clear();
         let Some(doc) = &self.doc else {
-            return Vec::new();
+            self.total_doc_height = 0.0;
+            return;
         };
-        let mut out = Vec::with_capacity(doc.page_count);
+        self.page_tops.reserve(doc.page_count);
+        self.page_scaled_sizes.reserve(doc.page_count);
         let mut top = 0.0;
-        for p in 0..doc.page_count {
-            let (w, h) = doc.page_size(p);
+        for page in 0..doc.page_count {
+            let (w, h) = doc.page_size(page);
             let w = w * self.zoom;
             let h = h * self.zoom;
-            out.push((top, w, h));
+            self.page_tops.push(top);
+            self.page_scaled_sizes.push((w, h));
             top += h + PAGE_GAP;
         }
-        out
+        self.total_doc_height = (top - PAGE_GAP).max(0.0);
     }
 
     fn total_height(&self) -> f32 {
-        self.page_layout()
-            .last()
-            .map(|(top, _, h)| top + h)
-            .unwrap_or(0.0)
+        self.total_doc_height
     }
 
     fn page_top(&self, page: usize) -> f32 {
-        self.page_layout()
-            .get(page)
-            .map(|(top, _, _)| *top)
-            .unwrap_or(0.0)
+        self.page_tops.get(page).copied().unwrap_or(0.0)
     }
 
     fn page_rect(&self, page: usize) -> Option<Rect> {
-        let (top, w, h) = *self.page_layout().get(page)?;
+        let top = *self.page_tops.get(page)?;
+        let (w, h) = *self.page_scaled_sizes.get(page)?;
         let x = self.offset_x + (self.viewport.x - w) / 2.0;
         Some(Rect::from_min_size(
             Pos2::new(x, top - self.offset_y),
@@ -365,23 +504,30 @@ impl FoliokeyApp {
     }
 
     fn page_at_y(&self, y: f32) -> usize {
-        let layout = self.page_layout();
-        for (p, (top, _, h)) in layout.iter().enumerate() {
-            if y < *top + *h + PAGE_GAP / 2.0 {
-                return p;
+        if self.page_tops.is_empty() {
+            return 0;
+        }
+        let index = self
+            .page_tops
+            .partition_point(|&top| top <= y)
+            .saturating_sub(1);
+        if index + 1 < self.page_tops.len() {
+            let (_, h) = self.page_scaled_sizes[index];
+            if y >= self.page_tops[index] + h + PAGE_GAP / 2.0 {
+                return index + 1;
             }
         }
-        layout.len().saturating_sub(1)
+        index.min(self.page_tops.len() - 1)
     }
 
     fn current_position(&self) -> (usize, f32, f32) {
         let page = self.page_at_y(self.offset_y);
         let top = self.page_top(page);
-        let (_, w, _) = self
-            .page_layout()
+        let (w, _) = self
+            .page_scaled_sizes
             .get(page)
             .copied()
-            .unwrap_or((0.0, 612.0, 792.0));
+            .unwrap_or((612.0 * self.zoom, 792.0 * self.zoom));
         let x = ((w / 2.0 - self.offset_x) / self.zoom).max(0.0);
         let y = ((self.offset_y - top) / self.zoom).max(0.0);
         (page, x, y)
@@ -390,9 +536,9 @@ impl FoliokeyApp {
     fn scroll_to(&mut self, page: usize, x_pts: f32, y_pts: f32) {
         self.offset_y = self.page_top(page) + y_pts * self.zoom;
         let page_width = self
-            .page_layout()
+            .page_scaled_sizes
             .get(page)
-            .map(|(_, w, _)| *w)
+            .map(|(w, _)| *w)
             .unwrap_or(self.viewport.x);
         self.offset_x = page_width / 2.0 - x_pts * self.zoom;
         self.clamp_scroll();
@@ -523,8 +669,8 @@ impl FoliokeyApp {
             }
         }
         self.zoom = entry.zoom;
-        self.textures.clear();
-        self.texture_order.clear();
+        self.rebuild_layout();
+        self.clear_render_cache();
         self.scroll_to(entry.page, entry.x, entry.y);
         self.status = format!("history · page {}", entry.page + 1);
     }
@@ -533,50 +679,68 @@ impl FoliokeyApp {
         let total = self.total_height();
         let max_y = (total - self.viewport.y + 80.0).max(0.0);
         self.offset_y = self.offset_y.clamp(0.0, max_y);
-        let max_x = self.viewport.x * 0.5;
+        let page = self.page_at_y(self.offset_y);
+        let page_w = self
+            .page_scaled_sizes
+            .get(page)
+            .map(|(w, _)| *w)
+            .unwrap_or(self.viewport.x);
+        let max_x = ((page_w - self.viewport.x).max(0.0) * 0.5 + 120.0).max(self.viewport.x * 0.5);
         self.offset_x = self.offset_x.clamp(-max_x, max_x);
+    }
+
+    fn clear_render_cache(&mut self) {
+        self.textures.clear();
+        self.texture_order.clear();
+        self.pending_renders.clear();
     }
 
     fn set_zoom(&mut self, zoom: f32) {
         let (page, x, y) = self.current_position();
-        let old = self.zoom;
         self.zoom = zoom.clamp(0.25, 8.0);
+        self.rebuild_layout();
         self.offset_y = self.page_top(page) + y * self.zoom;
         let page_width = self
-            .doc
-            .as_ref()
-            .map(|d| d.page_size(page).0 * self.zoom)
+            .page_scaled_sizes
+            .get(page)
+            .map(|(w, _)| *w)
             .unwrap_or(self.viewport.x);
         self.offset_x = page_width / 2.0 - x * self.zoom;
-        self.textures.clear();
-        self.texture_order.clear();
+        self.clear_render_cache();
         self.status = format!("Zoom {}%", (self.zoom * 100.0) as i32);
-        let _ = old;
         self.clamp_scroll();
     }
 
     // ---------------------------------------------------------------- documents
 
     fn open_document(&mut self, path: &std::path::Path) -> Result<()> {
-        let sum = checksum(path)?;
-        let doc = PdfDocument::open(path)?;
-        let title = title_from_path(path);
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let sum = checksum(&path)?;
+        let doc = PdfDocument::open(&path)?;
+        let title = title_from_path(&path);
         let id = self
             .db
-            .upsert_document(path, &sum, &title, doc.page_count as i32)?;
+            .upsert_document(&path, &sum, &title, doc.page_count as i32)?;
         let saved = self.db.document_by_id(id)?;
+        self.doc_gen = self.doc_gen.wrapping_add(1);
+        let _ = self.render_tx.send(RenderMsg::OpenDoc {
+            gen: self.doc_gen,
+            path: path.to_path_buf(),
+        });
         self.doc = Some(doc);
         self.doc_id = Some(id);
         self.doc_path = Some(path.to_path_buf());
+        self.doc_mtime = Self::file_mtime(&path);
+        self.last_reload_check = Instant::now();
         self.zoom = saved
             .as_ref()
             .map(|d| d.zoom as f32)
             .filter(|z| z.is_finite() && *z > 0.0)
             .unwrap_or(1.0);
+        self.rebuild_layout();
         self.offset_y = saved.as_ref().map(|d| d.offset_y as f32).unwrap_or(0.0);
         self.offset_x = saved.as_ref().map(|d| d.offset_x as f32).unwrap_or(0.0);
-        self.textures.clear();
-        self.texture_order.clear();
+        self.clear_render_cache();
         self.search = SearchState::default();
         self.selection = None;
         self.selection_rects.clear();
@@ -595,6 +759,46 @@ impl FoliokeyApp {
             self.bookmarks = self.db.bookmarks(id)?;
         }
         Ok(())
+    }
+
+    fn file_mtime(path: &Path) -> Option<SystemTime> {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    }
+
+    /// Reload when a LaTeX/ConTeXt/Typst build rewrites the open PDF, keeping
+    /// the page position and the document's database identity.
+    fn reload_document_if_changed(&mut self) {
+        if self.last_reload_check.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_reload_check = Instant::now();
+        let Some(path) = self.doc_path.clone() else {
+            return;
+        };
+        let Some(mtime) = Self::file_mtime(&path) else {
+            return;
+        };
+        if self.doc_mtime == Some(mtime) {
+            return;
+        }
+
+        let (page, x, y) = self.current_position();
+        let zoom = self.zoom;
+        if let Ok(sum) = checksum(&path) {
+            let _ = self.db.refresh_checksum(&path, &sum);
+        }
+        match self.open_document(&path) {
+            Ok(()) => {
+                self.doc_mtime = Some(mtime);
+                self.set_zoom(zoom);
+                self.scroll_to(page, x, y);
+                self.clamp_scroll();
+                self.status = "document reloaded".to_string();
+            }
+            Err(e) => self.status = format!("reload failed: {e}"),
+        }
     }
 
     fn ui_bg(&self) -> Color32 {
@@ -641,6 +845,8 @@ impl FoliokeyApp {
                 | Command::ScrollUp
                 | Command::ScreenDown
                 | Command::ScreenUp
+                | Command::HalfPageDown
+                | Command::HalfPageUp
                 | Command::ScrollLeft
                 | Command::ScrollRight
         )
@@ -675,6 +881,8 @@ impl FoliokeyApp {
             Command::ScrollUp => self.offset_y -= 900.0 * dt,
             Command::ScreenDown => self.offset_y += self.viewport.y * 5.5 * dt,
             Command::ScreenUp => self.offset_y -= self.viewport.y * 5.5 * dt,
+            Command::HalfPageDown => self.offset_y += self.viewport.y * 3.0 * dt,
+            Command::HalfPageUp => self.offset_y -= self.viewport.y * 3.0 * dt,
             Command::ScrollLeft => self.offset_x += 520.0 * dt,
             Command::ScrollRight => self.offset_x -= 520.0 * dt,
             _ => return,
@@ -731,11 +939,22 @@ impl FoliokeyApp {
                     egui::Event::Text(text) => {
                         self.handle_text(text);
                     }
-                    egui::Event::MouseWheel { delta, .. } => {
-                        if self.prompt.is_none() && self.selector.is_none() {
-                            self.offset_y += delta.y * 42.0;
-                            self.offset_x -= delta.x * 42.0;
-                            self.clamp_scroll();
+                    egui::Event::MouseWheel {
+                        delta, modifiers, ..
+                    } => {
+                        if self.prompt.is_none()
+                            && self.selector.is_none()
+                            && !self.print_dialog.open
+                        {
+                            if modifiers.ctrl {
+                                self.set_zoom(self.zoom * 1.15_f32.powf(delta.y * 0.25));
+                            } else {
+                                // egui reports positive y when scrolling up;
+                                // offset_y grows downward.
+                                self.offset_y -= delta.y * 42.0;
+                                self.offset_x -= delta.x * 42.0;
+                                self.clamp_scroll();
+                            }
                         }
                     }
                     _ => {}
@@ -928,6 +1147,7 @@ impl FoliokeyApp {
                 self.finish_navigation();
             }
             Command::GotoPage => {
+                self.suppress_next_text = true;
                 self.prompt = Some(Prompt {
                     kind: PromptKind::GotoPage,
                     label: "page:",
@@ -944,6 +1164,14 @@ impl FoliokeyApp {
             }
             Command::ScreenUp => {
                 self.offset_y -= self.viewport.y * 0.9 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::HalfPageDown => {
+                self.offset_y += self.viewport.y * 0.45 * n as f32;
+                self.clamp_scroll();
+            }
+            Command::HalfPageUp => {
+                self.offset_y -= self.viewport.y * 0.45 * n as f32;
                 self.clamp_scroll();
             }
             Command::ScrollDown => {
@@ -990,7 +1218,8 @@ impl FoliokeyApp {
                         let (full_w, _) = doc.page_size(page);
                         let new_zoom = ((self.viewport.x - 40.0) / content_w).clamp(0.25, 8.0);
                         self.set_zoom(new_zoom);
-                        self.offset_x = full_w / 2.0 - x0 * self.zoom;
+                        let content_center = (x0 + x1) * 0.5;
+                        self.offset_x = (full_w * 0.5 - content_center) * self.zoom;
                         self.clamp_scroll();
                     }
                 }
@@ -1089,6 +1318,16 @@ impl FoliokeyApp {
                 self.open_all_highlights_selector();
             }
             Command::DeleteHighlight => self.delete_selected_highlight(),
+            Command::Yank => {
+                let text = self.selection_text.trim();
+                if text.is_empty() {
+                    self.status = "nothing selected to copy".to_string();
+                } else {
+                    self.pending_yank = true;
+                    let words = text.split_whitespace().count();
+                    self.status = format!("copied {words} word(s) to clipboard");
+                }
+            }
         }
     }
 
@@ -1509,8 +1748,8 @@ impl FoliokeyApp {
     fn open_highlights_selector(&mut self) {
         let mut items = Vec::new();
         for h in &self.highlights {
-            let preview = if h.text.len() > 90 {
-                format!("{}…", &h.text[..90])
+            let preview = if h.text.chars().count() > 90 {
+                format!("{}…", h.text.chars().take(89).collect::<String>())
             } else {
                 h.text.clone()
             };
@@ -1722,10 +1961,53 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- drawing
 
+    fn poll_rendered_pages(&mut self, ctx: &egui::Context) {
+        while let Ok(result) = self.render_rx.try_recv() {
+            if result.gen != self.doc_gen {
+                continue;
+            }
+            self.pending_renders.remove(&result.key);
+            if (result.zoom - self.zoom).abs() > f32::EPSILON || result.dark_mode != self.dark_mode
+            {
+                continue;
+            }
+            match result.image {
+                Ok(image) => {
+                    let handle = ctx.load_texture(
+                        format!(
+                            "foliokey-page-{}-{}-{}",
+                            result.gen,
+                            result.page,
+                            result.zoom.to_bits()
+                        ),
+                        image,
+                        TextureOptions::LINEAR,
+                    );
+                    self.textures.insert(result.key, handle);
+                    self.texture_order.retain(|&key| key != result.key);
+                    self.texture_order.push(result.key);
+                    while self.texture_order.len() > MAX_CACHED_TEXTURES {
+                        if let Some(old) = self.texture_order.first().copied() {
+                            self.textures.remove(&old);
+                        }
+                        self.texture_order.remove(0);
+                    }
+                }
+                Err(e) => self.status = format!("render error: {e}"),
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_rendered_pages(&ctx);
+        self.reload_document_if_changed();
         self.handle_events(&ctx);
         self.apply_held_input(&ctx);
+        if self.pending_yank {
+            self.pending_yank = false;
+            ctx.copy_text(self.selection_text.trim().to_string());
+        }
         if self.toggle_fullscreen {
             self.toggle_fullscreen = false;
             let current = ctx
@@ -1786,75 +2068,50 @@ impl FoliokeyApp {
     fn draw_pages(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = &self.doc else { return };
         let first = self.page_at_y(self.offset_y).saturating_sub(1);
-        let last = (first + (self.viewport.y / (600.0 * self.zoom) + 4.0) as usize)
+        let last = self
+            .page_at_y(self.offset_y + self.viewport.y)
+            .saturating_add(1)
             .min(doc.page_count.saturating_sub(1));
 
         for page in first..=last {
             let Some(prect) = self.page_rect(page) else {
                 continue;
             };
-            let key = texture_key(page, self.zoom);
-            if !self.textures.contains_key(&key) {
-                match self.render_texture(ui.ctx(), page, self.zoom) {
-                    Ok(handle) => {
-                        self.textures.insert(key, handle);
-                        self.texture_order.push(key);
-                        while self.texture_order.len() > MAX_CACHED_TEXTURES {
-                            if let Some(old) = self.texture_order.first().copied() {
-                                self.textures.remove(&old);
-                            }
-                            self.texture_order.remove(0);
-                        }
-                    }
-                    Err(e) => {
-                        self.status = format!("render error: {e}");
-                        continue;
-                    }
+            let key = texture_key(page, self.zoom, self.dark_mode);
+            if let Some(tex) = self.textures.get(&key).cloned() {
+                ui.painter().image(
+                    tex.id(),
+                    prect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                let bg = if self.dark_mode {
+                    Color32::from_gray(32)
+                } else {
+                    Color32::from_gray(248)
+                };
+                ui.painter().rect_filled(prect, 0.0, bg);
+                if self.pending_renders.insert(key) {
+                    let _ = self.render_tx.send(RenderMsg::RenderPage {
+                        gen: self.doc_gen,
+                        key,
+                        page,
+                        zoom: self.zoom,
+                        dark_mode: self.dark_mode,
+                        ctx: ui.ctx().clone(),
+                    });
                 }
             }
-            let tex = &self.textures[&key];
-            ui.painter().image(
-                tex.id(),
-                prect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
             ui.painter().rect_stroke(
                 prect,
                 0.0,
                 (1.0, Color32::from_gray(80)),
                 egui::StrokeKind::Outside,
             );
-
             self.draw_overlays(ui.painter(), page, prect);
             self.handle_page_interaction(ui, page, prect);
         }
-    }
-
-    fn render_texture(&self, ctx: &egui::Context, page: usize, zoom: f32) -> Result<TextureHandle> {
-        let doc = self.doc.as_ref().context("no document")?;
-        let (rgba, w, h) = doc.render_rgba(page, zoom)?;
-        let mut image = ColorImage::new(
-            [w as usize, h as usize],
-            vec![Color32::WHITE; w as usize * h as usize],
-        );
-        for (i, px) in image.pixels.iter_mut().enumerate() {
-            let s = i * 4;
-            *px = if self.dark_mode {
-                Color32::from_rgb(255 - rgba[s], 255 - rgba[s + 1], 255 - rgba[s + 2])
-            } else {
-                Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2])
-            };
-        }
-        Ok(ctx.load_texture(
-            format!(
-                "foliokey-page-{page}-{}-{}",
-                zoom.to_bits(),
-                self.dark_mode as u8
-            ),
-            image,
-            TextureOptions::LINEAR,
-        ))
     }
 
     fn draw_overlays(&self, painter: &Painter, page: usize, prect: Rect) {
@@ -1989,10 +2246,17 @@ impl FoliokeyApp {
         );
         painter.rect_filled(bar, 0.0, self.status_bg());
         let (page, _, _) = self.current_position();
+        let page_count = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
+        let progress = if page_count == 0 {
+            0
+        } else {
+            ((page + 1) * 100) / page_count
+        };
         let mut text = format!(
-            "foliokey  ·  page {}/{}  ·  {}%  ·  {}",
+            "foliokey  ·  page {}/{}  ·  {}% read  ·  {}% zoom  ·  {}",
             page + 1,
-            self.doc.as_ref().map(|d| d.page_count).unwrap_or(0),
+            page_count,
+            progress.min(100),
             (self.zoom * 100.0) as i32,
             self.status
         );
@@ -2192,11 +2456,12 @@ impl FoliokeyApp {
                     "gg / G        beginning / end (150gg -> page 150)",
                     "j / k         small scroll down / up (hold to repeat)",
                     "<space>       screen down (S-space = up)",
+                    "<C-d>/<C-u>   half page down / up",
                     "<pagedown>    next page (C-pagedown too)",
                     "<backspace>   back in history (C-left / C-right)",
                     "t             table of contents",
                     "n / N         next / previous search result",
-                    "+ / -         zoom in / out",
+                    "+ / -         zoom in / out (Ctrl+wheel too)",
                     "<f9>/<f10>    fit with / without margins",
                     "<f8>/<f11>    dark mode / fullscreen",
                     "o / O         open file / recent documents",
@@ -2206,6 +2471,7 @@ impl FoliokeyApp {
                     "db            delete closest bookmark",
                     "h<a-z>        highlight selected text with type",
                     "gh / gH / dh  list here / list all / delete",
+                    "y             copy selected text",
                     "/ / <C-f>     search",
                     ":             command palette",
                     "?             toggle this help",
@@ -2214,7 +2480,7 @@ impl FoliokeyApp {
                     ui.monospace(line);
                 }
                 ui.separator();
-                ui.label("Drag over text to select words, then press h and a letter.");
+                ui.label("Drag over text to select words, then press y to copy or h + a letter.");
             });
         if !open {
             self.show_help = false;
@@ -2249,8 +2515,8 @@ fn digit_from_key(key: egui::Key) -> Option<usize> {
     })
 }
 
-fn texture_key(page: usize, zoom: f32) -> u64 {
-    ((page as u64) << 32) | (zoom.to_bits() as u64)
+fn texture_key(page: usize, zoom: f32, dark_mode: bool) -> u64 {
+    ((page as u64) << 33) | ((dark_mode as u64) << 32) | (zoom.to_bits() as u64)
 }
 
 fn pdf_rect_to_screen(prect: Rect, x0: f32, y0: f32, x1: f32, y1: f32, zoom: f32) -> Rect {

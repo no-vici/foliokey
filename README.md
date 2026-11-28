@@ -13,6 +13,10 @@ A keyboard-first PDF reader that remembers where you were.
 - Marks (`m` + letter, `` ` `` + letter; uppercase marks are global across documents)
 - Bookmarks (`b`, `gb`, `db`)
 - Text highlights by dragging over words, then pressing `h` + a letter (`a`–`z`)
+- Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
+- Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)
+- Page rendering on a background thread with a cached layout for large documents
+- Auto-reload when the open PDF is rewritten (e.g. after a ConTeXt/LaTeX build)
 - Per-document position and zoom restored on startup
 - Keymap is plain text; highlight color palette lives in `src/app.rs` (`color_for_kind`)
 
@@ -23,12 +27,13 @@ A keyboard-first PDF reader that remembers where you were.
 | `gg` / `G` / `<end>` | First / last page (`150gg` jumps to page 150) |
 | `j` / `k` | Small scroll down / up (`10j` for ten steps, hold to repeat) |
 | `<space>` / `<S-space>` | Screen down / up |
+| `<C-d>` / `<C-u>` | Half page down / up (hold to repeat) |
 | `<pagedown>` / `<pageup>` | Next / previous page (`<C-pagedown>` / `<C-pageup>` also work) |
 | `<backspace>` / `<C-left>` / `<C-right>` | Back / forward in jump history |
 | `t` | Table of contents |
 | `n` / `N` | Next / previous search result (`10n` works) |
 | `/` / `<C-f>` | Search |
-| `+` / `=` / `Shift+=` / `-` | Zoom in / out |
+| `+` / `=` / `Shift+=` / `Ctrl+wheel` / `-` | Zoom in / out |
 | `<f9>` / `<f10>` | Fit width with / without white margins |
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `o` / `O` | Open file / recent documents |
@@ -38,6 +43,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
 | drag + `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
+| `y` | Copy selected text to clipboard |
 | `:` | Command palette (fuzzy-search all commands) |
 | `?` | Help |
 | `q` / `<C-q>` | Quit |
@@ -49,7 +55,7 @@ The keymap is copied to `~/.config/foliokey/keys.config` and preferences to `~/.
 - Configuration: `~/.config/foliokey/keys.config`, `~/.config/foliokey/prefs.config`
 - Database: `~/.local/share/foliokey/foliokey.db`
 
-Document identity uses an MD5 checksum, matching Sioyek's scheme, so renaming a PDF keeps its marks and position.
+Document identity uses an MD5 checksum, matching Sioyek's scheme, so renaming a PDF keeps its marks and position. When a file is recompiled, foliokey refreshes that checksum in place so auto-reload preserves annotations too.
 
 Pressing `<C-p>` opens a small Print window: pick a CUPS printer from the dropdown, choose All / Current page / a page range such as `1-3,5`, set copies, then press Print. Foliokey sends the original PDF to `lp`, so vector quality is preserved.
 
@@ -66,7 +72,7 @@ From a checkout of this repository:
 makepkg -si
 ```
 
-The helper creates `foliokey-<version>.tar.gz` beside the `PKGBUILD`; `PKGBUILD` builds it with `cargo build --release --locked` and installs the binary to `/usr/bin/foliokey`, the default keymap to `/usr/share/foliokey/keys.config`, and this README to `/usr/share/doc/foliokey/README.md`.
+The helper creates `foliokey-<version>.tar.gz` beside the `PKGBUILD`; `PKGBUILD` builds it with `cargo build --release --locked` and installs the binary to `/usr/bin/foliokey`, the default keymap to `/usr/share/foliokey/keys.config`, a `.desktop` launcher to `/usr/share/applications/`, and this README to `/usr/share/doc/foliokey/README.md`.
 
 ### Plain Cargo build
 

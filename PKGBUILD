@@ -7,6 +7,7 @@ arch=('x86_64')
 url='https://github.com/example/foliokey'
 license=('Apache-2.0')
 depends=('sqlite' 'harfbuzz' 'zlib' 'gcc-libs' 'glibc')
+optdepends=('cups: printing via Ctrl+p')
 makedepends=('rust' 'cargo' 'pkgconf' 'cmake' 'make')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')

@@ -181,7 +181,7 @@ utilitydata.structures.counters.collected={
   { 0, 0 },
  },
  ["itemgroup:itemize"]={
-  { 0, 0, 11, 3, 3, 3, 4, 3, 2 },
+  { 0, 0, 11, 3, 3, 3, 4, 4, 2 },
  },
  ["itemgroup:itemize:note"]={
   { 0, 0 },
@@ -453,7 +453,7 @@ utilitydata.structures.itemgroups.collected={
    { 4, 0 },
   },
   {
-   { 3, 0 },
+   { 4, 0 },
   },
   {
    { 2, 0 },
