@@ -16,6 +16,7 @@ DEFAULT_OUTPUT = ROOT / "foliokey-codebase.txt"
 
 TEXT_SUFFIXES = {
     ".config",
+    ".desktop",
     ".lock",
     ".md",
     ".py",
