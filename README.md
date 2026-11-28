@@ -23,10 +23,11 @@ A keyboard-first PDF reader that remembers where you were.
 | `gg` / `G` | First / last page (`150gg` jumps to page 150) |
 | `j` / `k` | Small scroll down / up (`10j` for ten steps) |
 | `<space>` / `<S-space>` | Screen down / up |
-| `<pagedown>` / `<pageup>` | Next / previous page |
+| `<pagedown>` / `<pageup>` | Next / previous page (`<C-pagedown>` / `<C-pageup>` also work) |
 | `n` / `N` | Next / previous search result |
 | `+` / `=` / `-` | Zoom in / out |
-| `<f9>` | Fit page to window width |
+| `<f9>` / `<f10>` | Fit page to window width |
+| `<f11>` | Toggle fullscreen |
 | `o` / `O` | Open file / recent documents |
 | `/` | Search |
 | `m` + letter | Set mark |
@@ -34,6 +35,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `b` / `gb` / `db` | Add / list / delete bookmark |
 | drag + `h` + letter | Highlight selected words |
 | `gh` / `dh` | Highlight list / delete selected highlight |
+| `:` | Command palette (fuzzy-search all commands) |
 | `?` | Help |
 | `q` / `<C-q>` | Quit |
 

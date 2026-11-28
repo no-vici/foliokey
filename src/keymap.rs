@@ -116,6 +116,7 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     FitWidth,
+    ToggleFullscreen,
     OpenDocument,
     OpenRecent,
     Search,
@@ -129,6 +130,7 @@ pub enum Command {
     AddHighlight,
     ShowHighlights,
     DeleteHighlight,
+    CommandPalette,
     Help,
     Quit,
 }
@@ -150,6 +152,7 @@ impl Command {
             "zoom_in" => Self::ZoomIn,
             "zoom_out" => Self::ZoomOut,
             "fit_width" => Self::FitWidth,
+            "toggle_fullscreen" => Self::ToggleFullscreen,
             "open_document" => Self::OpenDocument,
             "open_recent" => Self::OpenRecent,
             "search" => Self::Search,
@@ -163,6 +166,7 @@ impl Command {
             "add_highlight" => Self::AddHighlight,
             "show_highlights" => Self::ShowHighlights,
             "delete_highlight" => Self::DeleteHighlight,
+            "command_palette" => Self::CommandPalette,
             "help" => Self::Help,
             "quit" => Self::Quit,
             _ => return None,
@@ -332,8 +336,32 @@ mod tests {
 
         let plus = stroke(Key::Plus, false, false);
         let shift_equal = stroke(Key::Equals, false, true);
+        let shift_plus = stroke(Key::Plus, false, true);
         assert_eq!(map.handle(plus, 0), Some((Command::ZoomIn, 1)));
         assert_eq!(map.handle(shift_equal, 0), Some((Command::ZoomIn, 1)));
+        assert_eq!(map.handle(shift_plus, 0), Some((Command::ZoomIn, 1)));
+
+        let ctrl_pgdn = stroke(Key::PageDown, true, false);
+        let ctrl_pgup = stroke(Key::PageUp, true, false);
+        assert_eq!(map.handle(ctrl_pgdn, 0), Some((Command::NextPage, 1)));
+        assert_eq!(map.handle(ctrl_pgup, 0), Some((Command::PrevPage, 1)));
+
+        assert_eq!(
+            map.handle(stroke(Key::F10, false, false), 0),
+            Some((Command::FitWidth, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::F11, false, false), 0),
+            Some((Command::ToggleFullscreen, 1))
+        );
+
+        let colon = stroke(Key::Colon, false, false);
+        let shift_colon = stroke(Key::Colon, false, true);
+        assert_eq!(map.handle(colon, 0), Some((Command::CommandPalette, 1)));
+        assert_eq!(
+            map.handle(shift_colon, 0),
+            Some((Command::CommandPalette, 1))
+        );
     }
 
     #[test]

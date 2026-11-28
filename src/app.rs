@@ -18,6 +18,55 @@ use crate::util::{checksum, ensure_keymap, keymap_path, title_from_path};
 const PAGE_GAP: f32 = 18.0;
 const MAX_CACHED_TEXTURES: usize = 10;
 
+const COMMANDS: &[(&str, &str, Command)] = &[
+    ("goto_beginning", "gg · first page", Command::GotoBeginning),
+    ("goto_end", "G · last page", Command::GotoEnd),
+    ("goto_page", "<home> · prompt for page", Command::GotoPage),
+    ("screen_down", "<space> · screen down", Command::ScreenDown),
+    ("screen_up", "<S-space> · screen up", Command::ScreenUp),
+    ("scroll_down", "j · small scroll down", Command::ScrollDown),
+    ("scroll_up", "k · small scroll up", Command::ScrollUp),
+    ("next_page", "<pagedown> / <C-pagedown>", Command::NextPage),
+    ("prev_page", "<pageup> / <C-pageup>", Command::PrevPage),
+    ("scroll_left", "<left> · pan left", Command::ScrollLeft),
+    ("scroll_right", "<right> · pan right", Command::ScrollRight),
+    ("zoom_in", "+ / = / <S-=> · zoom in", Command::ZoomIn),
+    ("zoom_out", "- · zoom out", Command::ZoomOut),
+    ("fit_width", "<f9> / <f10>", Command::FitWidth),
+    ("toggle_fullscreen", "<f11>", Command::ToggleFullscreen),
+    ("open_document", "o · pick a PDF", Command::OpenDocument),
+    ("open_recent", "O · recent documents", Command::OpenRecent),
+    ("search", "/ · search text", Command::Search),
+    ("next_item", "n · next result", Command::NextItem),
+    ("prev_item", "N · previous result", Command::PrevItem),
+    ("add_bookmark", "b · bookmark here", Command::AddBookmark),
+    (
+        "show_bookmarks",
+        "gb · bookmark list",
+        Command::ShowBookmarks,
+    ),
+    (
+        "delete_bookmark",
+        "db · delete bookmark",
+        Command::DeleteBookmark,
+    ),
+    ("set_mark", "m + symbol", Command::SetMark),
+    ("goto_mark", "` + symbol", Command::GotoMark),
+    ("add_highlight", "drag + h + type", Command::AddHighlight),
+    (
+        "show_highlights",
+        "gh · highlight list",
+        Command::ShowHighlights,
+    ),
+    (
+        "delete_highlight",
+        "dh · delete selected",
+        Command::DeleteHighlight,
+    ),
+    ("help", "? · help", Command::Help),
+    ("quit", "q / <C-q>", Command::Quit),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PromptKind {
     Search,
@@ -39,6 +88,7 @@ enum SelectorKind {
     Recent,
     Bookmarks,
     Highlights,
+    Commands,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +96,7 @@ enum SelectorAction {
     OpenDoc(PathBuf),
     GotoBookmark(i64),
     GotoHighlight(i64),
+    RunCommand(Command),
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +176,8 @@ pub struct FoliokeyApp {
     held_key: Option<egui::Key>,
     held_cmd: Option<Command>,
     held_first_frame: bool,
+    fullscreen: bool,
+    toggle_fullscreen: bool,
     last_save: Instant,
 }
 
@@ -162,6 +215,8 @@ impl FoliokeyApp {
             held_key: None,
             held_cmd: None,
             held_first_frame: false,
+            fullscreen: false,
+            toggle_fullscreen: false,
             last_save: Instant::now(),
         };
         if let Some(recent) = app.db.recent(1)?.into_iter().next() {
@@ -247,6 +302,12 @@ impl FoliokeyApp {
             .unwrap_or(self.viewport.x);
         self.offset_x = page_width / 2.0 - x_pts * self.zoom;
         self.clamp_scroll();
+    }
+
+    /// Jump to a page while keeping the current horizontal position.
+    fn scroll_to_page(&mut self, page: usize, y_pts: f32) {
+        let (_, x, _) = self.current_position();
+        self.scroll_to(page, x, y_pts);
     }
 
     fn clamp_scroll(&mut self) {
@@ -515,7 +576,7 @@ impl FoliokeyApp {
                         }
                     }
                 }
-                Key::Enter => self.activate_selector(),
+                Key::Enter => self.activate_selector(open_dialog, quit),
                 _ => {}
             }
             return;
@@ -586,9 +647,9 @@ impl FoliokeyApp {
             }
             Command::GotoBeginning => {
                 if n > 1 {
-                    self.scroll_to(n.saturating_sub(1), 0.0, 0.0);
+                    self.scroll_to_page(n.saturating_sub(1), 0.0);
                 } else {
-                    self.scroll_to(0, 0.0, 0.0);
+                    self.scroll_to_page(0, 0.0);
                 }
             }
             Command::GotoEnd => {
@@ -645,6 +706,11 @@ impl FoliokeyApp {
                     self.offset_x = 0.0;
                 }
             }
+            Command::ToggleFullscreen => self.toggle_fullscreen = true,
+            Command::CommandPalette => {
+                self.suppress_next_text = true;
+                self.open_command_selector();
+            }
             Command::Search => {
                 self.suppress_next_text = true;
                 self.prompt = Some(Prompt {
@@ -665,7 +731,7 @@ impl FoliokeyApp {
                     self.search.current = (self.search.current + len - (n % len)) % len;
                 }
                 let hit = self.search.hits[self.search.current].clone();
-                self.scroll_to(hit.page, 0.0, hit.rect.y0.max(0.0) - 40.0);
+                self.scroll_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
                 self.status = format!(
                     "search {}/{}",
                     self.search.current + 1,
@@ -732,7 +798,7 @@ impl FoliokeyApp {
             }
             PromptKind::GotoPage => {
                 if let Ok(page) = text.parse::<usize>() {
-                    self.scroll_to(page.saturating_sub(1), 0.0, 0.0);
+                    self.scroll_to_page(page.saturating_sub(1), 0.0);
                     self.status = format!("page {}", page);
                 } else {
                     self.status = "invalid page number".to_string();
@@ -841,7 +907,7 @@ impl FoliokeyApp {
             hits,
         };
         if let Some(hit) = self.search.hits.first().cloned() {
-            self.scroll_to(hit.page, 0.0, hit.rect.y0.max(0.0) - 40.0);
+            self.scroll_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
         }
         self.status = format!("{} result(s) for '{}'", self.search.hits.len(), query);
         Ok(())
@@ -1002,6 +1068,27 @@ impl FoliokeyApp {
         self.update_selector_filter();
     }
 
+    fn open_command_selector(&mut self) {
+        let items = COMMANDS
+            .iter()
+            .map(|(name, hint, cmd)| SelectorItem {
+                label: (*name).to_string(),
+                sub: (*hint).to_string(),
+                action: SelectorAction::RunCommand(*cmd),
+            })
+            .collect();
+        self.selector = Some(Selector {
+            kind: SelectorKind::Commands,
+            title: "Commands".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
     fn update_selector_filter(&mut self) {
         let Some(sel) = &mut self.selector else {
             return;
@@ -1033,7 +1120,7 @@ impl FoliokeyApp {
         sel.selected = sel.selected.min(sel.order.len().saturating_sub(1));
     }
 
-    fn activate_selector(&mut self) {
+    fn activate_selector(&mut self, open_dialog: &mut bool, quit: &mut bool) {
         let Some(sel) = self.selector.take() else {
             return;
         };
@@ -1057,10 +1144,11 @@ impl FoliokeyApp {
                 if let Some(h) = self.highlights.iter().find(|h| h.id == id).cloned() {
                     self.selected_highlight = Some(id);
                     let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
-                    self.scroll_to(h.page as usize, 0.0, top.max(0.0) - 40.0);
+                    self.scroll_to_page(h.page as usize, top.max(0.0) - 40.0);
                     self.status = "highlight selected — dh to delete".to_string();
                 }
             }
+            SelectorAction::RunCommand(cmd) => self.execute(cmd, 1, open_dialog, quit),
         }
     }
 
@@ -1070,6 +1158,14 @@ impl FoliokeyApp {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
         self.apply_held_input(&ctx);
+        if self.toggle_fullscreen {
+            self.toggle_fullscreen = false;
+            let current = ctx
+                .input(|input| input.viewport().fullscreen)
+                .unwrap_or(self.fullscreen);
+            self.fullscreen = !current;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
         if self.open_dialog {
             self.open_dialog = false;
             if let Some(path) = rfd::FileDialog::new()
@@ -1105,7 +1201,13 @@ impl FoliokeyApp {
             }
         });
 
-        self.draw_selectors(&ctx);
+        let mut selector_dialog = false;
+        let mut selector_quit = false;
+        self.draw_selectors(&ctx, &mut selector_dialog, &mut selector_quit);
+        self.open_dialog |= selector_dialog;
+        if selector_quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.draw_help(&ctx);
         if self.last_save.elapsed().as_secs() > 5 {
             self.persist();
@@ -1349,7 +1451,7 @@ impl FoliokeyApp {
         );
     }
 
-    fn draw_selectors(&mut self, ctx: &egui::Context) {
+    fn draw_selectors(&mut self, ctx: &egui::Context, open_dialog: &mut bool, quit: &mut bool) {
         let Some(sel) = &self.selector else { return };
         let title = sel.title.clone();
         let query = sel.query.clone();
@@ -1389,7 +1491,7 @@ impl FoliokeyApp {
             if let Some(selector) = &mut self.selector {
                 selector.selected = row;
             }
-            self.activate_selector();
+            self.activate_selector(open_dialog, quit);
         } else if !open {
             self.selector = None;
         }
@@ -1408,17 +1510,21 @@ impl FoliokeyApp {
                 ui.label("Navigation");
                 for line in [
                     "gg / G        beginning / end (150gg -> page 150)",
+                    "j / k         small scroll down / up (hold to repeat)",
                     "<space>       screen down (S-space = up)",
+                    "<pagedown>    next page (C-pagedown too)",
                     "n / N         next / previous search result",
-                    "= / -         zoom in / out",
+                    "+ / -         zoom in / out",
+                    "<f9>/<f10>    fit width, <f11> fullscreen",
                     "o / O         open file / recent documents",
                     "m / `         set / jump to mark (uppercase = global)",
                     "b / gb / db   bookmark / list / delete",
                     "h<a-z>        highlight selected text with type",
                     "gh / dh       highlight list / delete selected",
                     "/             search",
+                    ":             command palette",
                     "?             toggle this help",
-                    "<C-q>         quit",
+                    "q / <C-q>     quit",
                 ] {
                     ui.monospace(line);
                 }

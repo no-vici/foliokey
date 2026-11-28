@@ -53,6 +53,27 @@ pub fn ensure_keymap() -> Result<()> {
             additions.push("zoom_in             +");
             additions.push("zoom_in             <S-=>");
         }
+        if !bound("<S-+>") && !text.contains("foliokey: shift plus zoom") {
+            additions.push("zoom_in             <S-+>");
+        }
+        if !bound("<C-pagedown>")
+            && !bound("<C-pageup>")
+            && !text.contains("foliokey: ctrl page keys")
+        {
+            additions.push("next_page           <C-pagedown>");
+            additions.push("prev_page           <C-pageup>");
+        }
+        if !bound("<f10>") && !bound("<f11>") && !text.contains("foliokey: f10 f11") {
+            additions.push("fit_width           <f10>");
+            additions.push("toggle_fullscreen   <f11>");
+        }
+        if !bound(":") && !bound("<S-:>") && !text.contains("foliokey: command palette") {
+            additions.push("command_palette     :");
+            additions.push("command_palette     <S-:>");
+        }
+        if !bound("<S-?>") && !text.contains("foliokey: shifted help key") {
+            additions.push("help                <S-?>");
+        }
         if !additions.is_empty() {
             let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
             writeln!(f, "\n# foliokey: added default bindings")?;
