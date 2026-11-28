@@ -326,6 +326,9 @@ mod tests {
         let k = stroke(Key::K, false, false);
         assert_eq!(map.handle(j, 3), Some((Command::ScrollDown, 3)));
         assert_eq!(map.handle(k, 0), Some((Command::ScrollUp, 1)));
+
+        let q = stroke(Key::Q, false, false);
+        assert_eq!(map.handle(q, 0), Some((Command::Quit, 1)));
     }
 
     #[test]

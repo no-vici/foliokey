@@ -452,8 +452,7 @@ impl FoliokeyApp {
             {
                 self.count = 0;
                 self.execute(cmd, n, open_dialog, quit);
-            } else {
-                self.keymap.reset();
+            } else if self.keymap.pending().is_empty() {
                 self.count = 0;
             }
             return;
@@ -480,9 +479,10 @@ impl FoliokeyApp {
                 {
                     self.count = 0;
                     self.execute(cmd, n, open_dialog, quit);
-                } else {
-                    self.keymap.reset();
+                } else if self.keymap.pending().is_empty() {
                     self.count = 0;
+                } else {
+                    self.status = format!("key: {}", self.keymap.pending());
                 }
             }
         }

@@ -35,7 +35,7 @@ A keyboard-first PDF reader that remembers where you were.
 | drag + `h` + letter | Highlight selected words |
 | `gh` / `dh` | Highlight list / delete selected highlight |
 | `?` | Help |
-| `<C-q>` | Quit |
+| `q` / `<C-q>` | Quit |
 
 The keymap is copied to `~/.config/foliokey/keys.config` on first run. Edit it and restart to change bindings.
 

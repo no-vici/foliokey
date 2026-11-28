@@ -27,23 +27,34 @@ pub fn keymap_path() -> PathBuf {
 pub fn ensure_keymap() -> Result<()> {
     let path = keymap_path();
     if path.exists() {
-        // Older configs predate j/k. Add the bindings only if neither key is
-        // already bound, so custom keymaps are left alone.
+        // Older configs predate j/k and plain q. Add the bindings only where
+        // those keys are not already bound, so custom keymaps are left alone.
         let text = std::fs::read_to_string(&path)?;
-        let jk_bound = text.lines().any(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return false;
-            }
-            let mut parts = line.split_whitespace();
-            parts.next(); // command name
-            parts.any(|token| token == "j" || token == "k")
-        });
-        if !jk_bound && !text.contains("foliokey: j/k line scrolling") {
+        let bound = |target: &str| {
+            text.lines().any(|line| {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    return false;
+                }
+                let mut parts = line.split_whitespace();
+                parts.next(); // command name
+                parts.any(|token| token == target)
+            })
+        };
+        let mut additions = Vec::new();
+        if !bound("j") && !bound("k") && !text.contains("foliokey: j/k line scrolling") {
+            additions.push("scroll_down         j");
+            additions.push("scroll_up           k");
+        }
+        if !bound("q") && !text.contains("foliokey: plain q quit") {
+            additions.push("quit                q");
+        }
+        if !additions.is_empty() {
             let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
-            writeln!(f, "\n# foliokey: j/k line scrolling")?;
-            writeln!(f, "scroll_down         j")?;
-            writeln!(f, "scroll_up           k")?;
+            writeln!(f, "\n# foliokey: added default bindings")?;
+            for line in additions {
+                writeln!(f, "{line}")?;
+            }
         }
         return Ok(());
     }
