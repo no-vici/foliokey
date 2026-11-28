@@ -5,3 +5,6 @@
 /src/foliokey-*/
 *.tar.gz
 *.pkg.tar.zst
+foliokey-codebase.txt
+*.log
+*.tuc
