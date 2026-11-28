@@ -23,6 +23,41 @@ pub fn keymap_path() -> PathBuf {
     config_dir().join("keys.config")
 }
 
+pub fn prefs_path() -> PathBuf {
+    config_dir().join("prefs.config")
+}
+
+/// Seed a minimal preferences file so `:prefs` has something to open.
+pub fn ensure_prefs() -> Result<()> {
+    let path = prefs_path();
+    if path.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path.parent().context("no prefs parent")?)?;
+    std::fs::write(path, include_str!("../config/prefs.config"))?;
+    Ok(())
+}
+
+pub fn load_dark_mode() -> bool {
+    std::fs::read_to_string(prefs_path())
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let mut parts = line.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some("dark_mode"), Some(value)) => {
+                    Some(matches!(value, "1" | "true" | "yes" | "on"))
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or(false)
+}
+
 /// Ensure the user keymap exists, seeding it from the shipped default.
 pub fn ensure_keymap() -> Result<()> {
     let path = keymap_path();
@@ -73,6 +108,34 @@ pub fn ensure_keymap() -> Result<()> {
         }
         if !bound("<S-?>") && !text.contains("foliokey: shifted help key") {
             additions.push("help                <S-?>");
+        }
+        if !bound("<C-f>") && !text.contains("foliokey: ctrl f search") {
+            additions.push("search              <C-f>");
+        }
+        if !bound("<end>") && !text.contains("foliokey: end key") {
+            additions.push("goto_end            <end>");
+        }
+        if !bound("t") && !text.contains("foliokey: toc key") {
+            additions.push("goto_toc            t");
+        }
+        if !bound("<backspace>") && !bound("<C-left>") && !text.contains("foliokey: history keys") {
+            additions.push("history_back        <backspace>");
+            additions.push("history_back        <C-left>");
+        }
+        if !bound("<C-right>") && !text.contains("foliokey: history forward") {
+            additions.push("history_forward     <C-right>");
+        }
+        if !text.contains("foliokey: f8 dark mode") {
+            additions.push("toggle_dark_mode    <f8>");
+        }
+        if !text.contains("foliokey: f10 no margins") {
+            additions.push("fit_width_no_margins <f10>");
+        }
+        if !bound("gB") && !text.contains("foliokey: global bookmarks") {
+            additions.push("show_all_bookmarks  gB");
+        }
+        if !bound("gH") && !text.contains("foliokey: global highlights") {
+            additions.push("show_all_highlights gH");
         }
         if !additions.is_empty() {
             let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;

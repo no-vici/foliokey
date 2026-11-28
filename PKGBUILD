@@ -31,4 +31,5 @@ package() {
   install -Dm755 "$srcdir/target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 config/keys.config "$pkgdir/usr/share/$pkgname/keys.config"
+  install -Dm644 config/prefs.config "$pkgdir/usr/share/$pkgname/prefs.config"
 }

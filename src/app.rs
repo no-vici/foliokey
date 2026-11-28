@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -10,40 +10,70 @@ use egui::{
 use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher};
 
-use crate::db::{Bookmark, Db, Highlight, Mark};
+use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
 use crate::pdf::{PdfDocument, RectPoints, SearchHit, Word};
-use crate::util::{checksum, ensure_keymap, keymap_path, title_from_path};
+use crate::util::{
+    checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, title_from_path,
+};
 
 const PAGE_GAP: f32 = 18.0;
 const MAX_CACHED_TEXTURES: usize = 10;
 
 const COMMANDS: &[(&str, &str, Command)] = &[
     ("goto_beginning", "gg · first page", Command::GotoBeginning),
-    ("goto_end", "G · last page", Command::GotoEnd),
+    ("goto_end", "G / <end> · last page", Command::GotoEnd),
     ("goto_page", "<home> · prompt for page", Command::GotoPage),
+    ("goto_toc", "t · table of contents", Command::GotoToc),
     ("screen_down", "<space> · screen down", Command::ScreenDown),
     ("screen_up", "<S-space> · screen up", Command::ScreenUp),
     ("scroll_down", "j · small scroll down", Command::ScrollDown),
     ("scroll_up", "k · small scroll up", Command::ScrollUp),
     ("next_page", "<pagedown> / <C-pagedown>", Command::NextPage),
     ("prev_page", "<pageup> / <C-pageup>", Command::PrevPage),
+    (
+        "history_back",
+        "<backspace> / <C-left>",
+        Command::HistoryBack,
+    ),
+    ("history_forward", "<C-right>", Command::HistoryForward),
     ("scroll_left", "<left> · pan left", Command::ScrollLeft),
     ("scroll_right", "<right> · pan right", Command::ScrollRight),
     ("zoom_in", "+ / = / <S-=> · zoom in", Command::ZoomIn),
     ("zoom_out", "- · zoom out", Command::ZoomOut),
-    ("fit_width", "<f9> / <f10>", Command::FitWidth),
+    ("fit_width", "<f9> · fit with margins", Command::FitWidth),
+    (
+        "fit_width_no_margins",
+        "<f10> · fit ignoring margins",
+        Command::FitWidthNoMargins,
+    ),
     ("toggle_fullscreen", "<f11>", Command::ToggleFullscreen),
+    ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
     ("open_document", "o · pick a PDF", Command::OpenDocument),
     ("open_recent", "O · recent documents", Command::OpenRecent),
-    ("search", "/ · search text", Command::Search),
+    (
+        "open_keys_config",
+        "palette only · edit keys.config",
+        Command::OpenKeysConfig,
+    ),
+    (
+        "open_prefs_config",
+        "palette only · edit prefs.config",
+        Command::OpenPrefsConfig,
+    ),
+    ("search", "/ / <C-f> · search text", Command::Search),
     ("next_item", "n · next result", Command::NextItem),
     ("prev_item", "N · previous result", Command::PrevItem),
     ("add_bookmark", "b · bookmark here", Command::AddBookmark),
     (
         "show_bookmarks",
-        "gb · bookmark list",
+        "gb · bookmarks in this file",
         Command::ShowBookmarks,
+    ),
+    (
+        "show_all_bookmarks",
+        "gB · bookmarks in all files",
+        Command::ShowAllBookmarks,
     ),
     (
         "delete_bookmark",
@@ -55,8 +85,13 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("add_highlight", "drag + h + type", Command::AddHighlight),
     (
         "show_highlights",
-        "gh · highlight list",
+        "gh · highlights in this file",
         Command::ShowHighlights,
+    ),
+    (
+        "show_all_highlights",
+        "gH · highlights in all files",
+        Command::ShowAllHighlights,
     ),
     (
         "delete_highlight",
@@ -89,6 +124,7 @@ enum SelectorKind {
     Bookmarks,
     Highlights,
     Commands,
+    Toc,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +132,7 @@ enum SelectorAction {
     OpenDoc(PathBuf),
     GotoBookmark(i64),
     GotoHighlight(i64),
+    GotoLocation(PathBuf, usize, f32, f32),
     RunCommand(Command),
 }
 
@@ -141,6 +178,16 @@ struct Selection {
     end: Pos2,
 }
 
+#[derive(Clone, Debug)]
+struct HistoryEntry {
+    path: Option<PathBuf>,
+    doc_id: Option<i64>,
+    page: usize,
+    x: f32,
+    y: f32,
+    zoom: f32,
+}
+
 pub struct FoliokeyApp {
     keymap: Keymap,
     db: Db,
@@ -178,12 +225,17 @@ pub struct FoliokeyApp {
     held_first_frame: bool,
     fullscreen: bool,
     toggle_fullscreen: bool,
+    dark_mode: bool,
+    history: Vec<HistoryEntry>,
+    history_index: usize,
     last_save: Instant,
 }
 
 impl FoliokeyApp {
     pub fn new() -> Result<Self> {
         ensure_keymap()?;
+        ensure_prefs()?;
+        let dark_mode = load_dark_mode();
         let db = Db::open()?;
         let mut app = Self {
             keymap: Keymap::load(&keymap_path()),
@@ -217,12 +269,17 @@ impl FoliokeyApp {
             held_first_frame: false,
             fullscreen: false,
             toggle_fullscreen: false,
+            dark_mode,
+            history: Vec::new(),
+            history_index: 0,
             last_save: Instant::now(),
         };
         if let Some(recent) = app.db.recent(1)?.into_iter().next() {
             let path = PathBuf::from(&recent.path);
             if path.exists() {
                 app.open_document(&path)?;
+                let entry = app.current_entry();
+                app.push_history(entry);
                 app.status = format!("Restored {}", recent.title);
             }
         }
@@ -310,6 +367,131 @@ impl FoliokeyApp {
         self.scroll_to(page, x, y_pts);
     }
 
+    // ---------------------------------------------------------------- history
+
+    fn current_entry(&self) -> HistoryEntry {
+        let (page, x, y) = self.current_position();
+        HistoryEntry {
+            path: self.doc_path.clone(),
+            doc_id: self.doc_id,
+            page,
+            x,
+            y,
+            zoom: self.zoom,
+        }
+    }
+
+    fn same_location(a: &HistoryEntry, b: &HistoryEntry) -> bool {
+        a.doc_id == b.doc_id
+            && a.page == b.page
+            && (a.x - b.x).abs() < 1.0
+            && (a.y - b.y).abs() < 1.0
+            && (a.zoom - b.zoom).abs() < 0.01
+    }
+
+    fn push_history(&mut self, entry: HistoryEntry) {
+        if self
+            .history
+            .last()
+            .is_some_and(|last| Self::same_location(last, &entry))
+        {
+            return;
+        }
+        if self.history_index + 1 < self.history.len() {
+            self.history.truncate(self.history_index + 1);
+        }
+        self.history.push(entry);
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
+        self.history_index = self.history.len().saturating_sub(1);
+    }
+
+    fn remember_current(&mut self) {
+        let entry = self.current_entry();
+        self.push_history(entry);
+    }
+
+    fn finish_navigation(&mut self) {
+        let entry = self.current_entry();
+        self.push_history(entry);
+    }
+
+    /// Navigate inside the current document, recording both endpoints.
+    fn navigate_to(&mut self, page: usize, x: f32, y: f32) {
+        self.remember_current();
+        self.scroll_to(page, x, y);
+        self.finish_navigation();
+    }
+
+    /// Navigate to a page while keeping the horizontal position.
+    fn navigate_to_page(&mut self, page: usize, y: f32) {
+        self.remember_current();
+        self.scroll_to_page(page, y);
+        self.finish_navigation();
+    }
+
+    /// Navigate to a location that may be in another document. `x.is_nan()`
+    /// means "center the page horizontally".
+    fn navigate_to_location(&mut self, path: &Path, page: usize, x: f32, y: f32) {
+        self.remember_current();
+        let same_doc = self.doc_path.as_deref() == Some(path);
+        if !same_doc {
+            if let Err(e) = self.open_document(path) {
+                self.status = format!("open failed: {e}");
+                return;
+            }
+        }
+        let x = if x.is_nan() {
+            let (w, _) = self
+                .doc
+                .as_ref()
+                .map(|d| d.page_size(page))
+                .unwrap_or((612.0, 792.0));
+            w / (2.0 * self.zoom)
+        } else {
+            x
+        };
+        self.scroll_to(page, x, y);
+        self.finish_navigation();
+    }
+
+    fn open_document_with_history(&mut self, path: &Path) -> Result<()> {
+        self.remember_current();
+        self.open_document(path)?;
+        let entry = self.current_entry();
+        self.push_history(entry);
+        Ok(())
+    }
+
+    fn go_history(&mut self, direction: isize) {
+        if self.history.len() < 2 {
+            self.status = "no more history".to_string();
+            return;
+        }
+        let target = (self.history_index as isize + direction)
+            .clamp(0, self.history.len() as isize - 1) as usize;
+        if target == self.history_index {
+            self.status = "no more history".to_string();
+            return;
+        }
+        self.history_index = target;
+        let entry = self.history[target].clone();
+        if let Some(path) = &entry.path {
+            if self.doc_path.as_deref() != Some(path.as_path()) {
+                if let Err(e) = self.open_document(path) {
+                    self.status = format!("history open failed: {e}");
+                    return;
+                }
+            }
+        }
+        self.zoom = entry.zoom;
+        self.textures.clear();
+        self.texture_order.clear();
+        self.scroll_to(entry.page, entry.x, entry.y);
+        self.status = format!("history · page {}", entry.page + 1);
+    }
+
     fn clamp_scroll(&mut self) {
         let total = self.total_height();
         let max_y = (total - self.viewport.y + 80.0).max(0.0);
@@ -376,6 +558,37 @@ impl FoliokeyApp {
             self.bookmarks = self.db.bookmarks(id)?;
         }
         Ok(())
+    }
+
+    fn ui_bg(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::from_gray(24)
+        } else {
+            Color32::from_gray(235)
+        }
+    }
+
+    fn ui_fg(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::LIGHT_GRAY
+        } else {
+            Color32::DARK_GRAY
+        }
+    }
+
+    fn status_bg(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::from_gray(16)
+        } else {
+            Color32::from_gray(215)
+        }
+    }
+
+    fn open_config(&mut self, path: &Path) {
+        match std::process::Command::new("xdg-open").arg(path).spawn() {
+            Ok(_) => self.status = format!("opened {}", path.display()),
+            Err(e) => self.status = format!("could not open {}: {e}", path.display()),
+        }
     }
 
     fn clear_held(&mut self) {
@@ -647,15 +860,17 @@ impl FoliokeyApp {
             }
             Command::GotoBeginning => {
                 if n > 1 {
-                    self.scroll_to_page(n.saturating_sub(1), 0.0);
+                    self.navigate_to_page(n.saturating_sub(1), 0.0);
                 } else {
-                    self.scroll_to_page(0, 0.0);
+                    self.navigate_to_page(0, 0.0);
                 }
             }
             Command::GotoEnd => {
+                self.remember_current();
                 let total = self.total_height();
                 self.offset_y = (total - self.viewport.y).max(0.0);
                 self.clamp_scroll();
+                self.finish_navigation();
             }
             Command::GotoPage => {
                 self.prompt = Some(Prompt {
@@ -663,6 +878,10 @@ impl FoliokeyApp {
                     label: "page:",
                     text: String::new(),
                 });
+            }
+            Command::GotoToc => {
+                self.suppress_next_text = true;
+                self.open_toc_selector();
             }
             Command::ScreenDown => {
                 self.offset_y += self.viewport.y * 0.9 * n as f32;
@@ -681,13 +900,15 @@ impl FoliokeyApp {
                 self.clamp_scroll();
             }
             Command::NextPage => {
-                let (p, x, _) = self.current_position();
-                self.scroll_to(p + n, x, 0.0);
+                let (p, _, _) = self.current_position();
+                self.navigate_to_page(p + n, 0.0);
             }
             Command::PrevPage => {
-                let (p, x, _) = self.current_position();
-                self.scroll_to(p.saturating_sub(n), x, 0.0);
+                let (p, _, _) = self.current_position();
+                self.navigate_to_page(p.saturating_sub(n), 0.0);
             }
+            Command::HistoryBack => self.go_history(-1),
+            Command::HistoryForward => self.go_history(1),
             Command::ScrollLeft => {
                 self.offset_x += 60.0 * n as f32;
                 self.clamp_scroll();
@@ -706,7 +927,32 @@ impl FoliokeyApp {
                     self.offset_x = 0.0;
                 }
             }
+            Command::FitWidthNoMargins => {
+                if let Some(doc) = &self.doc {
+                    let (page, _, _) = self.current_position();
+                    if let Ok((x0, _, x1, _)) = doc.content_bounds(page) {
+                        let content_w = (x1 - x0).max(1.0);
+                        let (full_w, _) = doc.page_size(page);
+                        let new_zoom = ((self.viewport.x - 40.0) / content_w).clamp(0.25, 8.0);
+                        self.set_zoom(new_zoom);
+                        self.offset_x = full_w / 2.0 - x0 * self.zoom;
+                        self.clamp_scroll();
+                    }
+                }
+            }
             Command::ToggleFullscreen => self.toggle_fullscreen = true,
+            Command::ToggleDarkMode => {
+                self.dark_mode = !self.dark_mode;
+                self.textures.clear();
+                self.texture_order.clear();
+                self.status = if self.dark_mode {
+                    "dark mode on".to_string()
+                } else {
+                    "dark mode off".to_string()
+                };
+            }
+            Command::OpenKeysConfig => self.open_config(&keymap_path()),
+            Command::OpenPrefsConfig => self.open_config(&prefs_path()),
             Command::CommandPalette => {
                 self.suppress_next_text = true;
                 self.open_command_selector();
@@ -731,7 +977,7 @@ impl FoliokeyApp {
                     self.search.current = (self.search.current + len - (n % len)) % len;
                 }
                 let hit = self.search.hits[self.search.current].clone();
-                self.scroll_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
+                self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
                 self.status = format!(
                     "search {}/{}",
                     self.search.current + 1,
@@ -749,6 +995,10 @@ impl FoliokeyApp {
             Command::ShowBookmarks => {
                 self.suppress_next_text = true;
                 self.open_bookmarks_selector();
+            }
+            Command::ShowAllBookmarks => {
+                self.suppress_next_text = true;
+                self.open_all_bookmarks_selector();
             }
             Command::DeleteBookmark => self.delete_nearest_bookmark(),
             Command::SetMark => {
@@ -779,6 +1029,10 @@ impl FoliokeyApp {
                 self.suppress_next_text = true;
                 self.open_highlights_selector();
             }
+            Command::ShowAllHighlights => {
+                self.suppress_next_text = true;
+                self.open_all_highlights_selector();
+            }
             Command::DeleteHighlight => self.delete_selected_highlight(),
         }
     }
@@ -798,7 +1052,7 @@ impl FoliokeyApp {
             }
             PromptKind::GotoPage => {
                 if let Ok(page) = text.parse::<usize>() {
-                    self.scroll_to_page(page.saturating_sub(1), 0.0);
+                    self.navigate_to_page(page.saturating_sub(1), 0.0);
                     self.status = format!("page {}", page);
                 } else {
                     self.status = "invalid page number".to_string();
@@ -807,10 +1061,17 @@ impl FoliokeyApp {
             PromptKind::Bookmark => {
                 if let Some(id) = self.doc_id {
                     let (page, x, y) = self.current_position();
-                    let desc = if text.is_empty() {
-                        format!("page {}", page + 1)
-                    } else {
+                    let desc = if !text.is_empty() {
                         text
+                    } else {
+                        let selected = self.selection_text.trim();
+                        if selected.is_empty() {
+                            format!("page {}", page + 1)
+                        } else if selected.chars().count() > 80 {
+                            format!("{}…", selected.chars().take(79).collect::<String>())
+                        } else {
+                            selected.to_string()
+                        }
                     };
                     match self.db.add_bookmark(id, &desc, page as i32, x, y) {
                         Ok(_) => {
@@ -876,7 +1137,7 @@ impl FoliokeyApp {
         let Some(id) = self.doc_id else { return };
         let s = symbol.to_string();
         if let Ok(Some(mark)) = self.db.find_mark(id, &s) {
-            self.scroll_to(mark.page as usize, mark.x, mark.y);
+            self.navigate_to(mark.page as usize, mark.x, mark.y);
             self.status = format!("jumped to mark {s}");
             return;
         }
@@ -884,10 +1145,17 @@ impl FoliokeyApp {
             if let Ok(Some((other_id, mark))) = self.db.find_doc_with_mark(&s) {
                 if let Some(record) = self.db.document_by_id(other_id).ok().flatten() {
                     let path = PathBuf::from(&record.path);
-                    if path.exists() && self.open_document(&path).is_ok() {
-                        self.scroll_to(mark.page as usize, mark.x, mark.y);
-                        self.status = format!("jumped to global mark {s}");
-                        return;
+                    if path.exists() {
+                        self.remember_current();
+                        if self.open_document(&path).is_ok() {
+                            self.zoom = mark.zoom;
+                            self.textures.clear();
+                            self.texture_order.clear();
+                            self.scroll_to(mark.page as usize, mark.x, mark.y);
+                            self.finish_navigation();
+                            self.status = format!("jumped to global mark {s}");
+                            return;
+                        }
                     }
                 }
             }
@@ -907,7 +1175,7 @@ impl FoliokeyApp {
             hits,
         };
         if let Some(hit) = self.search.hits.first().cloned() {
-            self.scroll_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
+            self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
         }
         self.status = format!("{} result(s) for '{}'", self.search.hits.len(), query);
         Ok(())
@@ -1068,6 +1336,107 @@ impl FoliokeyApp {
         self.update_selector_filter();
     }
 
+    fn open_toc_selector(&mut self) {
+        let mut items = Vec::new();
+        if let (Some(doc), Some(path)) = (&self.doc, &self.doc_path) {
+            let (_, x, _) = self.current_position();
+            for (title, page) in doc.outline() {
+                items.push(SelectorItem {
+                    label: title,
+                    sub: format!("page {}", page + 1),
+                    action: SelectorAction::GotoLocation(path.clone(), page, x, 0.0),
+                });
+            }
+        }
+        if items.is_empty() {
+            self.status = "no table of contents in this document".to_string();
+            return;
+        }
+        self.selector = Some(Selector {
+            kind: SelectorKind::Toc,
+            title: "Table of contents".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
+    fn open_all_bookmarks_selector(&mut self) {
+        let mut items = Vec::new();
+        if let Ok(rows) = self.db.all_bookmarks() {
+            for (doc, b) in rows {
+                let x = self.location_x_for(&doc);
+                items.push(SelectorItem {
+                    label: format!("{} — {}", doc.title, b.desc),
+                    sub: format!("page {} · {}", b.page + 1, doc.path),
+                    action: SelectorAction::GotoLocation(
+                        PathBuf::from(&doc.path),
+                        b.page as usize,
+                        x,
+                        b.y,
+                    ),
+                });
+            }
+        }
+        self.selector = Some(Selector {
+            kind: SelectorKind::Bookmarks,
+            title: "All bookmarks".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
+    fn open_all_highlights_selector(&mut self) {
+        let mut items = Vec::new();
+        if let Ok(rows) = self.db.all_highlights() {
+            for (doc, h) in rows {
+                let preview = if h.text.chars().count() > 90 {
+                    format!("{}…", h.text.chars().take(89).collect::<String>())
+                } else {
+                    h.text.clone()
+                };
+                let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
+                let x = self.location_x_for(&doc);
+                items.push(SelectorItem {
+                    label: preview,
+                    sub: format!("{} · page {} · type {}", doc.title, h.page + 1, h.kind),
+                    action: SelectorAction::GotoLocation(
+                        PathBuf::from(&doc.path),
+                        h.page as usize,
+                        x,
+                        top.max(0.0) - 40.0,
+                    ),
+                });
+            }
+        }
+        self.selector = Some(Selector {
+            kind: SelectorKind::Highlights,
+            title: "All highlights".to_string(),
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+    }
+
+    fn location_x_for(&self, doc: &DocRecord) -> f32 {
+        if self.doc_id == Some(doc.id) {
+            let (_, x, _) = self.current_position();
+            x
+        } else {
+            f32::NAN
+        }
+    }
+
     fn open_command_selector(&mut self) {
         let items = COMMANDS
             .iter()
@@ -1130,13 +1499,13 @@ impl FoliokeyApp {
         let action = sel.items[idx].action.clone();
         match action {
             SelectorAction::OpenDoc(path) => {
-                if let Err(e) = self.open_document(&path) {
+                if let Err(e) = self.open_document_with_history(&path) {
                     self.status = format!("open failed: {e}");
                 }
             }
             SelectorAction::GotoBookmark(id) => {
                 if let Some(b) = self.bookmarks.iter().find(|b| b.id == id).cloned() {
-                    self.scroll_to(b.page as usize, b.x, b.y);
+                    self.navigate_to(b.page as usize, b.x, b.y);
                     self.status = format!("bookmark: {}", b.desc);
                 }
             }
@@ -1144,9 +1513,12 @@ impl FoliokeyApp {
                 if let Some(h) = self.highlights.iter().find(|h| h.id == id).cloned() {
                     self.selected_highlight = Some(id);
                     let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
-                    self.scroll_to_page(h.page as usize, top.max(0.0) - 40.0);
+                    self.navigate_to_page(h.page as usize, top.max(0.0) - 40.0);
                     self.status = "highlight selected — dh to delete".to_string();
                 }
+            }
+            SelectorAction::GotoLocation(path, page, x, y) => {
+                self.navigate_to_location(&path, page, x, y);
             }
             SelectorAction::RunCommand(cmd) => self.execute(cmd, 1, open_dialog, quit),
         }
@@ -1172,7 +1544,7 @@ impl FoliokeyApp {
                 .add_filter("PDF", &["pdf"])
                 .pick_file()
             {
-                if let Err(e) = self.open_document(&path) {
+                if let Err(e) = self.open_document_with_history(&path) {
                     self.status = format!("open failed: {e}");
                 }
             }
@@ -1181,7 +1553,7 @@ impl FoliokeyApp {
         self.viewport = ui.available_size();
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
-            ui.painter().rect_filled(rect, 0.0, Color32::from_gray(24));
+            ui.painter().rect_filled(rect, 0.0, self.ui_bg());
 
             if self.doc.is_none() {
                 ui.painter().text(
@@ -1189,7 +1561,7 @@ impl FoliokeyApp {
                     Align2::CENTER_CENTER,
                     "foliokey — press o to open a PDF, O for recent documents, ? for help",
                     egui::FontId::proportional(18.0),
-                    Color32::LIGHT_GRAY,
+                    self.ui_fg(),
                 );
             } else {
                 self.draw_pages(ui);
@@ -1271,10 +1643,18 @@ impl FoliokeyApp {
         );
         for (i, px) in image.pixels.iter_mut().enumerate() {
             let s = i * 4;
-            *px = Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2]);
+            *px = if self.dark_mode {
+                Color32::from_rgb(255 - rgba[s], 255 - rgba[s + 1], 255 - rgba[s + 2])
+            } else {
+                Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2])
+            };
         }
         Ok(ctx.load_texture(
-            format!("foliokey-page-{page}-{}", zoom.to_bits()),
+            format!(
+                "foliokey-page-{page}-{}-{}",
+                zoom.to_bits(),
+                self.dark_mode as u8
+            ),
             image,
             TextureOptions::LINEAR,
         ))
@@ -1410,7 +1790,7 @@ impl FoliokeyApp {
             Pos2::new(rect.min.x, rect.max.y - h),
             Vec2::new(rect.width(), h),
         );
-        painter.rect_filled(bar, 0.0, Color32::from_gray(16));
+        painter.rect_filled(bar, 0.0, self.status_bg());
         let (page, _, _) = self.current_position();
         let mut text = format!(
             "foliokey  ·  page {}/{}  ·  {}%  ·  {}",
@@ -1430,7 +1810,7 @@ impl FoliokeyApp {
             Align2::LEFT_TOP,
             text,
             egui::FontId::proportional(13.0),
-            Color32::LIGHT_GRAY,
+            self.ui_fg(),
         );
     }
 
@@ -1440,7 +1820,15 @@ impl FoliokeyApp {
             Pos2::new(rect.min.x, rect.max.y - 26.0 - h),
             Vec2::new(rect.width(), h),
         );
-        painter.rect_filled(r, 0.0, Color32::from_gray(10));
+        painter.rect_filled(
+            r,
+            0.0,
+            if self.dark_mode {
+                Color32::from_gray(10)
+            } else {
+                Color32::from_gray(248)
+            },
+        );
         let text = format!("{} {}_", prompt.label, prompt.text);
         painter.text(
             r.min + Vec2::new(10.0, 5.0),
@@ -1513,15 +1901,19 @@ impl FoliokeyApp {
                     "j / k         small scroll down / up (hold to repeat)",
                     "<space>       screen down (S-space = up)",
                     "<pagedown>    next page (C-pagedown too)",
+                    "<backspace>   back in history (C-left / C-right)",
+                    "t             table of contents",
                     "n / N         next / previous search result",
                     "+ / -         zoom in / out",
-                    "<f9>/<f10>    fit width, <f11> fullscreen",
+                    "<f9>/<f10>    fit with / without margins",
+                    "<f8>/<f11>    dark mode / fullscreen",
                     "o / O         open file / recent documents",
                     "m / `         set / jump to mark (uppercase = global)",
-                    "b / gb / db   bookmark / list / delete",
+                    "b / gb / gB   bookmark / list here / list all",
+                    "db            delete closest bookmark",
                     "h<a-z>        highlight selected text with type",
-                    "gh / dh       highlight list / delete selected",
-                    "/             search",
+                    "gh / gH / dh  list here / list all / delete",
+                    "/ / <C-f>     search",
                     ":             command palette",
                     "?             toggle this help",
                     "q / <C-q>     quit",

@@ -105,30 +105,39 @@ pub enum Command {
     GotoBeginning,
     GotoEnd,
     GotoPage,
+    GotoToc,
     ScreenDown,
     ScreenUp,
     ScrollDown,
     ScrollUp,
     NextPage,
     PrevPage,
+    HistoryBack,
+    HistoryForward,
     ScrollLeft,
     ScrollRight,
     ZoomIn,
     ZoomOut,
     FitWidth,
+    FitWidthNoMargins,
     ToggleFullscreen,
+    ToggleDarkMode,
     OpenDocument,
     OpenRecent,
+    OpenKeysConfig,
+    OpenPrefsConfig,
     Search,
     NextItem,
     PrevItem,
     AddBookmark,
     ShowBookmarks,
+    ShowAllBookmarks,
     DeleteBookmark,
     SetMark,
     GotoMark,
     AddHighlight,
     ShowHighlights,
+    ShowAllHighlights,
     DeleteHighlight,
     CommandPalette,
     Help,
@@ -141,30 +150,39 @@ impl Command {
             "goto_beginning" => Self::GotoBeginning,
             "goto_end" => Self::GotoEnd,
             "goto_page" => Self::GotoPage,
+            "goto_toc" => Self::GotoToc,
             "screen_down" => Self::ScreenDown,
             "screen_up" => Self::ScreenUp,
             "scroll_down" => Self::ScrollDown,
             "scroll_up" => Self::ScrollUp,
             "next_page" => Self::NextPage,
             "prev_page" => Self::PrevPage,
+            "history_back" => Self::HistoryBack,
+            "history_forward" => Self::HistoryForward,
             "scroll_left" => Self::ScrollLeft,
             "scroll_right" => Self::ScrollRight,
             "zoom_in" => Self::ZoomIn,
             "zoom_out" => Self::ZoomOut,
             "fit_width" => Self::FitWidth,
+            "fit_width_no_margins" => Self::FitWidthNoMargins,
             "toggle_fullscreen" => Self::ToggleFullscreen,
+            "toggle_dark_mode" => Self::ToggleDarkMode,
             "open_document" => Self::OpenDocument,
             "open_recent" => Self::OpenRecent,
+            "open_keys_config" => Self::OpenKeysConfig,
+            "open_prefs_config" => Self::OpenPrefsConfig,
             "search" => Self::Search,
             "next_item" => Self::NextItem,
             "prev_item" => Self::PrevItem,
             "add_bookmark" => Self::AddBookmark,
             "show_bookmarks" => Self::ShowBookmarks,
+            "show_all_bookmarks" => Self::ShowAllBookmarks,
             "delete_bookmark" => Self::DeleteBookmark,
             "set_mark" => Self::SetMark,
             "goto_mark" => Self::GotoMark,
             "add_highlight" => Self::AddHighlight,
             "show_highlights" => Self::ShowHighlights,
+            "show_all_highlights" => Self::ShowAllHighlights,
             "delete_highlight" => Self::DeleteHighlight,
             "command_palette" => Self::CommandPalette,
             "help" => Self::Help,
@@ -347,12 +365,41 @@ mod tests {
         assert_eq!(map.handle(ctrl_pgup, 0), Some((Command::PrevPage, 1)));
 
         assert_eq!(
-            map.handle(stroke(Key::F10, false, false), 0),
+            map.handle(stroke(Key::F9, false, false), 0),
             Some((Command::FitWidth, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::F10, false, false), 0),
+            Some((Command::FitWidthNoMargins, 1))
         );
         assert_eq!(
             map.handle(stroke(Key::F11, false, false), 0),
             Some((Command::ToggleFullscreen, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::F8, false, false), 0),
+            Some((Command::ToggleDarkMode, 1))
+        );
+
+        assert_eq!(
+            map.handle(stroke(Key::End, false, false), 0),
+            Some((Command::GotoEnd, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::F, true, false), 0),
+            Some((Command::Search, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::Backspace, false, false), 0),
+            Some((Command::HistoryBack, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::ArrowLeft, true, false), 0),
+            Some((Command::HistoryBack, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::ArrowRight, true, false), 0),
+            Some((Command::HistoryForward, 1))
         );
 
         let colon = stroke(Key::Colon, false, false);
@@ -361,6 +408,26 @@ mod tests {
         assert_eq!(
             map.handle(shift_colon, 0),
             Some((Command::CommandPalette, 1))
+        );
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::G, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::B, false, true), 0),
+            Some((Command::ShowAllBookmarks, 1))
+        );
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::G, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::H, false, true), 0),
+            Some((Command::ShowAllHighlights, 1))
+        );
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::T, false, false), 0),
+            Some((Command::GotoToc, 1))
         );
     }
 

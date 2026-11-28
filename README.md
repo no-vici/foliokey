@@ -20,30 +20,32 @@ A keyboard-first PDF reader that remembers where you were.
 
 | Key | Action |
 | --- | --- |
-| `gg` / `G` | First / last page (`150gg` jumps to page 150) |
-| `j` / `k` | Small scroll down / up (`10j` for ten steps) |
+| `gg` / `G` / `<end>` | First / last page (`150gg` jumps to page 150) |
+| `j` / `k` | Small scroll down / up (`10j` for ten steps, hold to repeat) |
 | `<space>` / `<S-space>` | Screen down / up |
 | `<pagedown>` / `<pageup>` | Next / previous page (`<C-pagedown>` / `<C-pageup>` also work) |
-| `n` / `N` | Next / previous search result |
-| `+` / `=` / `-` | Zoom in / out |
-| `<f9>` / `<f10>` | Fit page to window width |
-| `<f11>` | Toggle fullscreen |
+| `<backspace>` / `<C-left>` / `<C-right>` | Back / forward in jump history |
+| `t` | Table of contents |
+| `n` / `N` | Next / previous search result (`10n` works) |
+| `/` / `<C-f>` | Search |
+| `+` / `=` / `Shift+=` / `-` | Zoom in / out |
+| `<f9>` / `<f10>` | Fit width with / without white margins |
+| `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `o` / `O` | Open file / recent documents |
-| `/` | Search |
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
-| `b` / `gb` / `db` | Add / list / delete bookmark |
+| `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
 | drag + `h` + letter | Highlight selected words |
-| `gh` / `dh` | Highlight list / delete selected highlight |
+| `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
 | `:` | Command palette (fuzzy-search all commands) |
 | `?` | Help |
 | `q` / `<C-q>` | Quit |
 
-The keymap is copied to `~/.config/foliokey/keys.config` on first run. Edit it and restart to change bindings.
+The keymap is copied to `~/.config/foliokey/keys.config` and preferences to `~/.config/foliokey/prefs.config` on first run. Edit them and restart to change bindings/defaults; you can also run `open_keys_config` or `open_prefs_config` from the `:` palette to open them in your default editor.
 
 ## Data locations
 
-- Configuration: `~/.config/foliokey/keys.config`
+- Configuration: `~/.config/foliokey/keys.config`, `~/.config/foliokey/prefs.config`
 - Database: `~/.local/share/foliokey/foliokey.db`
 
 Document identity uses an MD5 checksum, matching Sioyek's scheme, so renaming a PDF keeps its marks and position.

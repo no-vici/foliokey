@@ -283,6 +283,42 @@ impl Db {
         Ok(out)
     }
 
+    pub fn all_bookmarks(&self) -> Result<Vec<(DocRecord, Bookmark)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.last_access,
+                    b.id,b.desc,b.page,b.x,b.y
+             FROM bookmarks b JOIN documents d ON d.id=b.doc_id
+             ORDER BY d.last_access DESC, b.page, b.y",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                DocRecord {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    checksum: r.get(2)?,
+                    title: r.get(3)?,
+                    page_count: r.get(4)?,
+                    zoom: r.get(5)?,
+                    offset_x: r.get(6)?,
+                    offset_y: r.get(7)?,
+                    last_access: r.get(8)?,
+                },
+                Bookmark {
+                    id: r.get(9)?,
+                    desc: r.get(10)?,
+                    page: r.get(11)?,
+                    x: r.get(12)?,
+                    y: r.get(13)?,
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn delete_bookmark(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM bookmarks WHERE id=?1", params![id])?;
@@ -319,6 +355,44 @@ impl Db {
                 text: r.get(3)?,
                 rects,
             })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn all_highlights(&self) -> Result<Vec<(DocRecord, Highlight)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.last_access,
+                    h.id,h.kind,h.page,h.text,h.rects
+             FROM highlights h JOIN documents d ON d.id=h.doc_id
+             ORDER BY d.last_access DESC, h.page, h.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let json: String = r.get(13)?;
+            let rects: Vec<(f32, f32, f32, f32)> = serde_json::from_str(&json).unwrap_or_default();
+            Ok((
+                DocRecord {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    checksum: r.get(2)?,
+                    title: r.get(3)?,
+                    page_count: r.get(4)?,
+                    zoom: r.get(5)?,
+                    offset_x: r.get(6)?,
+                    offset_y: r.get(7)?,
+                    last_access: r.get(8)?,
+                },
+                Highlight {
+                    id: r.get(9)?,
+                    kind: r.get(10)?,
+                    page: r.get(11)?,
+                    text: r.get(12)?,
+                    rects,
+                },
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
