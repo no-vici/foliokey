@@ -1,0 +1,128 @@
+\setuppapersize[A4]
+\setuplayout[location=middle,width=middle,topspace=2cm,bottomspace=2cm]
+\setupbodyfont[11pt]
+\setuphead[section][style=\bfa]
+\setupitemize[each][indentnext=no]
+
+\starttext
+
+\startalignment[middle]
+  \title{Foliokey Tutorial}
+  \blank[small]
+  A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
+  Version 0.1.0
+\stopalignment
+
+\blank[big]
+
+Foliokey is a small Rust and egui PDF reader. It keeps the parts of Sioyek
+that matter most for reading papers: fast keyboard navigation, persistent
+marks, bookmarks, highlights and text search. Document identity uses an MD5
+checksum, so renaming a PDF keeps its position and annotations.
+
+\section{Basics}
+
+\startitemize
+  \item Press \type{o} to open a PDF, or \type{O} for previously opened documents.
+  \item Use the arrow keys to pan. \type{j} and \type{k} scroll in small steps; hold them for continuous scrolling.
+  \item \type{<space>} and \type{<S-space>} move one screen down and up. \type{<pagedown>} and \type{<pageup>} move to the next and previous page. \type{<C-pagedown>} and \type{<C-pageup>} do the same.
+  \item Press \type{-} to zoom out and \type{+} or \type{Shift+=} to zoom in. Plain \type{=} also works.
+  \item \type{<f11>} toggles fullscreen. \type{<f8>} toggles dark mode.
+  \item \type{<f9>} fits the page to the window width including white margins; \type{<f10>} fits while ignoring those margins.
+  \item Enter \type{gg} to go to the first page. For a specific page use \type{[NUM]gg}, for example \type{31gg} jumps to page 31. \type{<home>} opens a page prompt.
+  \item \type{G} or \type{<end>} goes to the last page.
+  \item Press \type{t} to open the table of contents, if the PDF has one.
+  \item \type{<backspace>}, \type{<C-left>} and \type{<C-right>} move backward and forward in jump history.
+  \item \type{q} or \type{<C-q>} quits.
+\stopitemize
+
+Most commands accept a numerical prefix. For example \type{10j} scrolls ten steps and
+\type{10n} jumps ten search results ahead.
+
+\section{Command Palette}
+
+Press \type{:} to open a searchable list of every Foliokey command. The description
+of each command shows its bound keys, so the palette is also a quick way to discover
+what is available. Commands with no default key, such as \type{open_keys_config}, can
+still be run from the palette.
+
+\section{Search}
+
+\startitemize
+  \item Press \type{/} or \type{<C-f>} to search.
+  \item \type{n} and \type{N} move to the next and previous match.
+  \item Counts work here too: \type{10n} jumps to the tenth next occurrence.
+\stopitemize
+
+\section{Marks}
+
+\startitemize
+  \item Press \type{m}, then a symbol, to set a mark. For example \type{mu} creates a mark named \type{u}.
+  \item Press \type{`}, then the symbol, to jump back: \type{`u}. The backtick is different from the single quote.
+  \item Marks are persistent. Lower-case marks are local to a document; upper-case marks are global across documents.
+\stopitemize
+
+\section{Bookmarks}
+
+\startitemize
+  \item Press \type{b} to bookmark the current location. If text is selected, the selection becomes the bookmark label.
+  \item \type{gb} lists bookmarks in the current document.
+  \item \type{gB} lists bookmarks across all documents.
+  \item After jumping to a bookmark, \type{db} deletes the closest bookmark.
+\stopitemize
+
+\section{Highlights}
+
+\startitemize
+  \item Drag over text to select words, then press \type{h} followed by a lower-case letter. The letter is the highlight type; different types use different colors.
+  \item \type{gh} lists highlights in the current document; \type{gH} lists highlights across all documents.
+  \item Select a highlight in the list or click it on the page, then press \type{dh} to delete it.
+\stopitemize
+
+\section{Configuration}
+
+Foliokey creates two files on first run:
+
+\startitemize
+  \item \type{~/.config/foliokey/keys.config} -- key bindings, one command per line.
+  \item \type{~/.config/foliokey/prefs.config} -- current default is \type{dark_mode 0}; set it to \type{1} for dark pages at startup.
+\stopitemize
+
+You can edit these files directly and restart, or run \type{open_keys_config} and
+\type{open_prefs_config} from the command palette to open them in your default editor.
+When a new Foliokey version adds defaults, missing bindings are appended to an
+existing key configuration without removing your custom choices.
+
+\section{What Is Not Included}
+
+This project deliberately focuses on reading papers and does not implement every
+Sioyek feature. Portals, the helper window, visual marks and \type{<f7>} visual scroll
+mode, smart-jump middle-click behavior, SyncTeX, scripting and extensions are out of
+scope. \type{j} and \type{k} are intentionally used for vim-like scrolling instead of
+moving a visual mark.
+
+\section{Quick Reference}
+
+\starttable[|l|l|]
+  \NC \bf Key \NC \bf Action \NC\AR
+  \NC \type{o} / \type{O} \NC Open PDF / recent documents \NC\AR
+  \NC \type{gg} / \type{G} / \type{<end>} \NC First / last page \NC\AR
+  \NC \type{[NUM]gg} \NC Jump to page number \NC\AR
+  \NC \type{j} / \type{k} \NC Small scroll down / up \NC\AR
+  \NC \type{<space>} / \type{<S-space>} \NC Screen down / up \NC\AR
+  \NC \type{<pagedown>} / \type{<pageup>} \NC Next / previous page \NC\AR
+  \NC \type{<backspace>} / \type{<C-left>} / \type{<C-right>} \NC History back / forward \NC\AR
+  \NC \type{t} \NC Table of contents \NC\AR
+  \NC \type{/} / \type{<C-f>} \NC Search \NC\AR
+  \NC \type{n} / \type{N} \NC Next / previous result \NC\AR
+  \NC \type{m} / \type{`} \NC Set / jump to mark \NC\AR
+  \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR
+  \NC \type{h} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR
+  \NC \type{+}, \type{=}, \type{-} \NC Zoom in / out \NC\AR
+  \NC \type{<f8>} / \type{<f9>} / \type{<f10>} / \type{<f11>} \NC Dark mode / fit / fit no margins / fullscreen \NC\AR
+  \NC \type{:} \NC Command palette \NC\AR
+  \NC \type{?} \NC Help \NC\AR
+  \NC \type{q} / \type{<C-q>} \NC Quit \NC\AR
+\stoptable
+
+\stoptext

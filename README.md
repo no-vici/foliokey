@@ -50,6 +50,8 @@ The keymap is copied to `~/.config/foliokey/keys.config` and preferences to `~/.
 
 Document identity uses an MD5 checksum, matching Sioyek's scheme, so renaming a PDF keeps its marks and position.
 
+A Sioyek-style tutorial is available as `foliokey-tutorial.pdf`; rebuild it with `context foliokey-tutorial.tex` from the repository root.
+
 ## Building on Manjaro / Arch
 
 ### With the PKGBUILD
