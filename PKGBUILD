@@ -34,4 +34,5 @@ package() {
   install -Dm644 docs/foliokey-tutorial.pdf "$pkgdir/usr/share/doc/$pkgname/foliokey-tutorial.pdf"
   install -Dm644 config/keys.config "$pkgdir/usr/share/$pkgname/keys.config"
   install -Dm644 config/prefs.config "$pkgdir/usr/share/$pkgname/prefs.config"
+  install -Dm644 foliokey.desktop "$pkgdir/usr/share/applications/foliokey.desktop"
 }
