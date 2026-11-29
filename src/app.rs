@@ -1042,7 +1042,11 @@ impl FoliokeyApp {
                         self.handle_text(text);
                     }
                     egui::Event::MouseWheel {
-                        delta, modifiers, ..
+                        delta,
+                        modifiers,
+                        unit,
+                        source,
+                        ..
                     } => {
                         if self.prompt.is_none()
                             && self.selector.is_none()
@@ -1051,10 +1055,24 @@ impl FoliokeyApp {
                             if modifiers.ctrl {
                                 self.set_zoom(self.zoom * 1.15_f32.powf(delta.y * 0.25));
                             } else {
-                                // egui reports positive y when scrolling up;
-                                // offset_y grows downward.
-                                self.offset_y -= delta.y * 42.0;
-                                self.offset_x -= delta.x * 42.0;
+                                // egui's delta describes how the _content_ moves:
+                                // positive y means content moves down (natural scrolling).
+                                // A physical wheel reports negative y when rolled down,
+                                // so wheels keep the inverted sign, while trackpads are
+                                // flipped to make swipe-down advance the document like Sioyek.
+                                let scale = match unit {
+                                    egui::MouseWheelUnit::Point => 1.0,
+                                    egui::MouseWheelUnit::Line => 42.0,
+                                    egui::MouseWheelUnit::Page => ctx.content_rect().height(),
+                                };
+                                let trackpad = matches!(
+                                    source,
+                                    egui::MouseWheelSource::Trackpad
+                                        | egui::MouseWheelSource::Momentum
+                                );
+                                let sign = if trackpad { 1.0 } else { -1.0 };
+                                self.offset_y += delta.y * scale * sign;
+                                self.offset_x += delta.x * scale * sign;
                                 self.clamp_scroll();
                             }
                         }

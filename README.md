@@ -19,6 +19,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Text highlights by dragging over words, then pressing `h` + a letter (`a`–`z`)
 - Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
 - Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)
+- Trackpad swipe-down advances the document; mouse wheel keeps the conventional direction
 - Page rendering on a background thread with a cached layout for large documents
 - Auto-reload when the open PDF is rewritten (e.g. after a ConTeXt/LaTeX build)
 - Bundled SVG/PNG icon used for the window, `.desktop` launcher and system menus
