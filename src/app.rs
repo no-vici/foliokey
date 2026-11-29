@@ -359,6 +359,7 @@ pub struct FoliokeyApp {
     count: usize,
     prompt: Option<Prompt>,
     selector: Option<Selector>,
+    selector_delete_pending: bool,
     print_dialog: PrintDialog,
     search: SearchState,
     highlights: Vec<Highlight>,
@@ -417,6 +418,7 @@ impl FoliokeyApp {
             count: 0,
             prompt: None,
             selector: None,
+            selector_delete_pending: false,
             print_dialog: PrintDialog::default(),
             search: SearchState::default(),
             highlights: Vec::new(),
@@ -1032,9 +1034,33 @@ impl FoliokeyApp {
             return;
         }
 
+        if self.selector.is_none() {
+            self.selector_delete_pending = false;
+        }
+
         if self.selector.is_some() {
+            // In the highlights list, `dh` deletes the row under the cursor
+            // instead of being swallowed as filter text.
+            if self
+                .selector
+                .as_ref()
+                .is_some_and(|s| s.kind == SelectorKind::Highlights)
+            {
+                if self.selector_delete_pending && key == Key::H {
+                    self.delete_selected_selector_highlight();
+                    return;
+                }
+                if key == Key::D {
+                    self.selector_delete_pending = true;
+                    return;
+                }
+                self.selector_delete_pending = false;
+            }
             match key {
-                Key::Escape => self.selector = None,
+                Key::Escape => {
+                    self.selector = None;
+                    self.selector_delete_pending = false;
+                }
                 Key::Backspace => {
                     if let Some(s) = &mut self.selector {
                         s.query.pop();
@@ -1055,7 +1081,10 @@ impl FoliokeyApp {
                         }
                     }
                 }
-                Key::Enter => self.activate_selector(open_dialog, quit),
+                Key::Enter => {
+                    self.selector_delete_pending = false;
+                    self.activate_selector(open_dialog, quit);
+                }
                 _ => {}
             }
             return;
@@ -1676,6 +1705,31 @@ impl FoliokeyApp {
         self.reload_annotations().ok();
         self.selected_highlight = None;
         self.status = "highlight deleted".to_string();
+    }
+
+    /// Delete the highlight currently highlighted in the `gh` selector.
+    fn delete_selected_selector_highlight(&mut self) {
+        self.selector_delete_pending = false;
+        let id = {
+            let Some(selector) = &self.selector else {
+                return;
+            };
+            let Some(&index) = selector.order.get(selector.selected) else {
+                return;
+            };
+            match selector.items[index].action {
+                SelectorAction::GotoHighlight(id) => id,
+                _ => return,
+            }
+        };
+        if let Err(e) = self.db.delete_highlight(id) {
+            self.status = format!("delete failed: {e}");
+            return;
+        }
+        self.reload_annotations().ok();
+        self.selected_highlight = None;
+        self.selector = None;
+        self.status = "highlight deleted from list".to_string();
     }
 
     fn delete_nearest_bookmark(&mut self) {
@@ -2322,6 +2376,11 @@ impl FoliokeyApp {
         let query = sel.query.clone();
         let order = sel.order.clone();
         let selected = sel.selected;
+        let hint = if sel.kind == SelectorKind::Highlights {
+            "Enter: jump · dh: delete selected"
+        } else {
+            "Enter: select · Esc: close"
+        };
         let labels: Vec<String> = order
             .iter()
             .map(|&idx| format!("{}\n{}", sel.items[idx].label, sel.items[idx].sub))
@@ -2339,6 +2398,7 @@ impl FoliokeyApp {
                     ui.label("filter:");
                     ui.label(egui::RichText::new(format!("{}_", query)).monospace());
                 });
+                ui.label(egui::RichText::new(hint).small().weak());
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (row, label) in labels.iter().enumerate() {

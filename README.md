@@ -44,6 +44,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
 | drag + `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
+| `gh` then `dh` | Delete the highlighted row directly from the list |
 | `y` | Copy selected text to clipboard |
 | `:` | Command palette (fuzzy-search all commands) |
 | `?` | Help |
