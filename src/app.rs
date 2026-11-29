@@ -14,7 +14,7 @@ use nucleo::{Config, Matcher};
 
 use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
-use crate::pdf::{PdfDocument, RectPoints, SearchHit, Word};
+use crate::pdf::{PdfDocument, RectPoints, SearchHit, SelectableChar, Word};
 use crate::util::{
     checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, title_from_path,
 };
@@ -91,7 +91,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     ("set_mark", "m + symbol", Command::SetMark),
     ("goto_mark", "` + symbol", Command::GotoMark),
-    ("add_highlight", "drag + h + type", Command::AddHighlight),
+    (
+        "add_highlight",
+        "select text, then h + a-z",
+        Command::AddHighlight,
+    ),
     (
         "show_highlights",
         "gh · highlights in this file",
@@ -427,11 +431,14 @@ impl Default for SearchState {
     }
 }
 
+/// A text selection expressed as glyph indices in reading order. Keeping the
+/// anchors in PDF space means dragging, zooming and copying all agree on the
+/// exact characters the user touched.
 #[derive(Clone, Copy, Debug)]
 struct Selection {
     page: usize,
-    start: Pos2,
-    end: Pos2,
+    anchor: usize,
+    head: usize,
 }
 
 /// One reversible annotation mutation. The full row is kept so both undo and
@@ -509,6 +516,9 @@ pub struct FoliokeyApp {
     bookmarks: Vec<Bookmark>,
 
     selection: Option<Selection>,
+    // Page-local glyph boxes. Independent of zoom, so it survives zoom but
+    // not document changes.
+    char_cache: HashMap<usize, Vec<SelectableChar>>,
     selection_text: String,
     selection_rects: Vec<(f32, f32, f32, f32)>,
     selected_highlight: Option<i64>,
@@ -570,6 +580,7 @@ impl FoliokeyApp {
             marks: Vec::new(),
             bookmarks: Vec::new(),
             selection: None,
+            char_cache: HashMap::new(),
             selection_text: String::new(),
             selection_rects: Vec::new(),
             selected_highlight: None,
@@ -902,6 +913,7 @@ impl FoliokeyApp {
         self.clear_render_cache();
         self.search = SearchState::default();
         self.selection = None;
+        self.char_cache.clear();
         self.selection_rects.clear();
         self.selection_text.clear();
         self.selected_highlight = None;
@@ -1300,7 +1312,7 @@ impl FoliokeyApp {
             Key::Escape => {
                 self.keymap.reset();
                 self.count = 0;
-                self.selection = None;
+                self.clear_selection();
                 self.clear_held();
             }
             _ => {
@@ -1518,6 +1530,7 @@ impl FoliokeyApp {
                     text: String::new(),
                 });
             }
+            Command::HighlightLabeled(kind) => self.add_highlight(kind),
             Command::ShowHighlights => {
                 self.suppress_next_text = true;
                 self.open_highlights_selector();
@@ -1845,36 +1858,7 @@ impl FoliokeyApp {
             }
             PromptKind::Highlight => {
                 let kind = text.chars().next().unwrap_or('a').to_ascii_lowercase();
-                if self.selection_rects.is_empty() {
-                    self.status = "select text first (drag over words)".to_string();
-                    return;
-                }
-                if let Some(id) = self.doc_id {
-                    let (page, _, _) = self.current_position();
-                    let sel_page = self.selection.map(|s| s.page).unwrap_or(page);
-                    match self.db.add_highlight(
-                        id,
-                        &kind.to_string(),
-                        sel_page as i32,
-                        &self.selection_text,
-                        &self.selection_rects,
-                    ) {
-                        Ok(new_id) => {
-                            if let Ok(Some(highlight)) = self.db.highlight_by_id(new_id) {
-                                self.record_undo(|doc_id| {
-                                    UndoOp::HighlightAdded(doc_id, highlight)
-                                });
-                            }
-                            self.reload_annotations().ok();
-                            self.selected_highlight = Some(new_id);
-                            self.selection = None;
-                            self.selection_rects.clear();
-                            self.selection_text.clear();
-                            self.status = format!("highlight {kind} added · u to undo");
-                        }
-                        Err(e) => self.status = format!("highlight failed: {e}"),
-                    }
-                }
+                self.add_highlight(kind);
             }
         }
     }
@@ -1955,116 +1939,222 @@ impl FoliokeyApp {
         best.map(|(_, word)| word)
     }
 
-    /// All words on the same visual line as `anchor`, in reading order.
-    fn words_on_line(&self, page: usize, anchor: &Word) -> Vec<Word> {
-        let Some(doc) = &self.doc else {
-            return Vec::new();
-        };
-        let center = (anchor.rect.y0 + anchor.rect.y1) * 0.5;
-        let tolerance = ((anchor.rect.y1 - anchor.rect.y0) * 0.8).max(4.0);
-        let mut line: Vec<Word> = doc
-            .words(page)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|word| {
-                let y = (word.rect.y0 + word.rect.y1) * 0.5;
-                (y - center).abs() <= tolerance
-            })
-            .collect();
-        line.sort_by(|a, b| {
-            a.rect
-                .x0
-                .partial_cmp(&b.rect.x0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        line
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selection_text.clear();
+        self.selection_rects.clear();
     }
 
-    /// Select an already-computed set of words without re-running rectangular
-    /// hit-testing, which would pick up neighbours of a double-clicked word.
-    fn select_words(&mut self, page: usize, words: Vec<Word>) {
-        if words.is_empty() {
+    fn chars_for_page(&mut self, page: usize) -> &[SelectableChar] {
+        if !self.char_cache.contains_key(&page) {
+            let chars = self
+                .doc
+                .as_ref()
+                .map(|doc| doc.chars(page))
+                .unwrap_or_default();
+            self.char_cache.insert(page, chars);
+        }
+        self.char_cache
+            .get(&page)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Nearest glyph to a page-local point. A point inside a glyph always wins
+    /// over the surrounding whitespace so dragging feels anchored to text.
+    fn nearest_char_index(chars: &[SelectableChar], point: Pos2) -> Option<usize> {
+        let mut best: Option<(f32, usize)> = None;
+        for (index, glyph) in chars.iter().enumerate() {
+            let r = &glyph.rect;
+            if r.x0 <= point.x && point.x <= r.x1 && r.y0 <= point.y && point.y <= r.y1 {
+                return Some(index);
+            }
+            let cx = (r.x0 + r.x1) * 0.5;
+            let cy = (r.y0 + r.y1) * 0.5;
+            let dx = (point.x - cx).abs();
+            let dy = (point.y - cy).abs();
+            let dist = (dx * dx + dy * dy).sqrt();
+            let tolerance = (r.y1 - r.y0).max(3.0) * 2.0;
+            if dist <= tolerance && best.map_or(true, |(d, _)| dist < d) {
+                best = Some((dist, index));
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
+    fn char_index_at(&mut self, page: usize, point: Pos2) -> Option<usize> {
+        let chars = self.chars_for_page(page);
+        Self::nearest_char_index(chars, point)
+    }
+
+    /// Glyph range covered by a MuPDF word box, used for double-clicks.
+    fn char_range_for_rect(&mut self, page: usize, rect: &RectPoints) -> Option<(usize, usize)> {
+        let chars = self.chars_for_page(page);
+        let mut range: Option<(usize, usize)> = None;
+        for (index, glyph) in chars.iter().enumerate() {
+            let cx = (glyph.rect.x0 + glyph.rect.x1) * 0.5;
+            let cy = (glyph.rect.y0 + glyph.rect.y1) * 0.5;
+            if cx < rect.x0 - 0.5 || cx > rect.x1 + 0.5 {
+                continue;
+            }
+            if cy < rect.y0 - 1.0 || cy > rect.y1 + 1.0 {
+                continue;
+            }
+            range = Some(match range {
+                Some((first, _)) => (first, index),
+                None => (index, index),
+            });
+        }
+        range
+    }
+
+    /// Whole reading-order line under a point, used for triple-clicks.
+    fn line_char_range(&mut self, page: usize, point: Pos2) -> Option<(usize, usize)> {
+        let chars = self.chars_for_page(page);
+        let anchor = Self::nearest_char_index(chars, point)?;
+        let line = chars.get(anchor)?.line;
+        let mut range = (anchor, anchor);
+        for (index, glyph) in chars.iter().enumerate() {
+            if glyph.line == line {
+                range.0 = range.0.min(index);
+                range.1 = range.1.max(index);
+            }
+        }
+        Some(range)
+    }
+
+    fn select_chars(&mut self, page: usize, anchor: usize, head: usize) {
+        let len = self.chars_for_page(page).len();
+        if len == 0 {
+            self.clear_selection();
+            self.status = "no selectable text on this page".to_string();
             return;
         }
-        let x0 = words
-            .iter()
-            .map(|w| w.rect.x0)
-            .fold(f32::INFINITY, f32::min);
-        let y0 = words
-            .iter()
-            .map(|w| w.rect.y0)
-            .fold(f32::INFINITY, f32::min);
-        let x1 = words
-            .iter()
-            .map(|w| w.rect.x1)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let y1 = words
-            .iter()
-            .map(|w| w.rect.y1)
-            .fold(f32::NEG_INFINITY, f32::max);
         self.selection = Some(Selection {
             page,
-            start: Pos2::new(x0, y0),
-            end: Pos2::new(x1, y1),
+            anchor: anchor.min(len - 1),
+            head: head.min(len - 1),
         });
-        self.selection_text = words
-            .iter()
-            .map(|w| w.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        self.selection_rects = words.iter().map(|w| w.rect.tuple()).collect();
-        self.status = format!(
-            "selected {} word(s) — press y to copy or h then a-z",
-            words.len()
-        );
+        self.refresh_selection();
     }
 
-    fn finalize_selection(&mut self) {
-        let Some(sel) = self.selection else { return };
-        let Some(doc) = &self.doc else { return };
-        if sel.start.distance(sel.end) < 3.0 {
-            self.selection = None;
+    /// Build copied text and tight per-word boxes between two glyph indices.
+    /// Only adjacent glyphs are merged, so the overlay follows the text instead
+    /// of painting one rectangle across the whole dragged area.
+    fn chars_to_selection(
+        chars: &[SelectableChar],
+        anchor: usize,
+        head: usize,
+    ) -> (String, Vec<(f32, f32, f32, f32)>) {
+        let (lo, hi) = (anchor.min(head), anchor.max(head));
+        if lo >= chars.len() || hi >= chars.len() {
+            return (String::new(), Vec::new());
+        }
+
+        let mut text = String::new();
+        let mut line_text = String::new();
+        let mut current_line: Option<usize> = None;
+        let mut rects = Vec::new();
+        let mut span: Option<(usize, (f32, f32, f32, f32))> = None;
+
+        for glyph in &chars[lo..=hi] {
+            if current_line != Some(glyph.line) {
+                if current_line.is_some() {
+                    while line_text.ends_with(' ') {
+                        line_text.pop();
+                    }
+                    text.push_str(&line_text);
+                    text.push('\n');
+                    line_text.clear();
+                }
+                current_line = Some(glyph.line);
+            }
+            match glyph.ch {
+                '\n' | '\r' => {}
+                c if c.is_whitespace() => {
+                    if !line_text.ends_with(' ') {
+                        line_text.push(' ');
+                    }
+                }
+                c => line_text.push(c),
+            }
+
+            let (x0, y0, x1, y1) = glyph.rect.tuple();
+            if x1 <= x0 + 0.1 || y1 <= y0 + 0.1 {
+                continue;
+            }
+            let gap = (y1 - y0) * 0.35;
+            match &mut span {
+                Some((line, acc)) if *line == glyph.line && x0 <= acc.2 + gap => {
+                    acc.0 = acc.0.min(x0);
+                    acc.1 = acc.1.min(y0);
+                    acc.2 = acc.2.max(x1);
+                    acc.3 = acc.3.max(y1);
+                }
+                _ => {
+                    if let Some((_, acc)) = span.take() {
+                        rects.push(acc);
+                    }
+                    span = Some((glyph.line, (x0, y0, x1, y1)));
+                }
+            }
+        }
+        while line_text.ends_with(' ') {
+            line_text.pop();
+        }
+        text.push_str(&line_text);
+        if let Some((_, acc)) = span.take() {
+            rects.push(acc);
+        }
+        (text, rects)
+    }
+
+    fn refresh_selection(&mut self) {
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let chars = self.chars_for_page(sel.page);
+        let (text, rects) = Self::chars_to_selection(chars, sel.anchor, sel.head);
+        self.selection_text = text;
+        self.selection_rects = rects;
+        if self.selection_rects.is_empty() {
+            self.clear_selection();
+            self.status = "no text under cursor".to_string();
+        } else {
+            let words = self.selection_text.split_whitespace().count();
+            self.status = format!("selected {words} word(s) — y to copy, h + letter to label");
+        }
+    }
+
+    fn add_highlight(&mut self, kind: char) {
+        let kind = kind.to_ascii_lowercase();
+        if self.selection_rects.is_empty() {
+            self.status = "select text first (drag, double-click or triple-click)".to_string();
             return;
         }
-        // Selection endpoints are stored in PDF page points, so they can be
-        // compared directly with MuPDF word rectangles at any zoom level.
-        let min_x = sel.start.x.min(sel.end.x);
-        let max_x = sel.start.x.max(sel.end.x);
-        let min_y = sel.start.y.min(sel.end.y);
-        let max_y = sel.start.y.max(sel.end.y);
-        let area = RectPoints {
-            x0: min_x,
-            y0: min_y,
-            x1: max_x,
-            y1: max_y,
+        let Some(id) = self.doc_id else {
+            return;
         };
-        let words: Vec<Word> = doc.words(sel.page).unwrap_or_default();
-        let mut picked: Vec<Word> = words
-            .into_iter()
-            .filter(|w| w.rect.intersects(&area))
-            .collect();
-        picked.sort_by(|a, b| {
-            let ay = (a.rect.y0 + a.rect.y1) / 2.0;
-            let by = (b.rect.y0 + b.rect.y1) / 2.0;
-            ay.partial_cmp(&by)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    a.rect
-                        .x0
-                        .partial_cmp(&b.rect.x0)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
-        self.selection_text = picked
-            .iter()
-            .map(|w| w.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        self.selection_rects = picked.iter().map(|w| w.rect.tuple()).collect();
-        if self.selection_rects.is_empty() {
-            self.selection_rects.push(area.tuple());
+        let (page, _, _) = self.current_position();
+        let sel_page = self.selection.map(|s| s.page).unwrap_or(page);
+        match self.db.add_highlight(
+            id,
+            &kind.to_string(),
+            sel_page as i32,
+            &self.selection_text,
+            &self.selection_rects,
+        ) {
+            Ok(new_id) => {
+                if let Ok(Some(highlight)) = self.db.highlight_by_id(new_id) {
+                    self.record_undo(|doc_id| UndoOp::HighlightAdded(doc_id, highlight));
+                }
+                self.reload_annotations().ok();
+                self.selected_highlight = Some(new_id);
+                self.clear_selection();
+                self.status = format!("highlight {kind} added · u to undo");
+            }
+            Err(e) => self.status = format!("highlight failed: {e}"),
         }
-        self.status = format!("selected {} word(s) — press h then a-z", picked.len());
     }
 
     fn delete_selected_highlight(&mut self) {
@@ -2833,23 +2923,14 @@ impl FoliokeyApp {
             painter.rect_filled(r, 1.0, color);
         }
 
-        if let Some(sel) = self.selection {
-            if sel.page == page {
-                let r = Rect::from_min_max(
-                    Pos2::new(
-                        prect.min.x + sel.start.x * self.zoom,
-                        prect.min.y + sel.start.y * self.zoom,
-                    ),
-                    Pos2::new(
-                        prect.min.x + sel.end.x * self.zoom,
-                        prect.min.y + sel.end.y * self.zoom,
-                    ),
-                );
-                painter.rect_filled(r, 0.0, Color32::from_rgba_premultiplied(80, 160, 255, 70));
+        if self.selection.is_some_and(|sel| sel.page == page) {
+            for (x0, y0, x1, y1) in &self.selection_rects {
+                let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
+                painter.rect_filled(r, 1.0, Color32::from_rgba_premultiplied(80, 160, 255, 80));
                 painter.rect_stroke(
                     r,
-                    0.0,
-                    (1.0, Color32::LIGHT_BLUE),
+                    1.0,
+                    (1.0, Color32::from_rgba_premultiplied(120, 200, 255, 180)),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -2901,14 +2982,18 @@ impl FoliokeyApp {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
             }
+        } else if let Some(pos) = response.hover_pos() {
+            let point = Self::point_in_page(pos, prect, self.zoom);
+            if self.char_index_at(page, point).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
         }
 
         if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let point = Self::point_in_page(pos, prect, self.zoom);
-                if let Some(word) = self.word_at(page, point) {
-                    let words = self.words_on_line(page, &word);
-                    self.select_words(page, words);
+                if let Some((first, last)) = self.line_char_range(page, point) {
+                    self.select_chars(page, first, last);
                     return;
                 }
             }
@@ -2917,8 +3002,10 @@ impl FoliokeyApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let point = Self::point_in_page(pos, prect, self.zoom);
                 if let Some(word) = self.word_at(page, point) {
-                    self.select_words(page, vec![word]);
-                    return;
+                    if let Some((first, last)) = self.char_range_for_rect(page, &word.rect) {
+                        self.select_chars(page, first, last);
+                        return;
+                    }
                 }
             }
         }
@@ -2926,21 +3013,24 @@ impl FoliokeyApp {
         if response.drag_started() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let point = Self::point_in_page(pos, prect, self.zoom);
-                self.selection = Some(Selection {
-                    page,
-                    start: point,
-                    end: point,
-                });
+                if let Some(index) = self.char_index_at(page, point) {
+                    self.select_chars(page, index, index);
+                }
             }
-        } else if let Some(s) = &mut self.selection {
-            if s.page == page {
-                if let Some(pos) = response.interact_pointer_pos() {
-                    s.end = Self::point_in_page(pos, prect, self.zoom);
+        } else if response.dragged() {
+            let mut head = None;
+            if let Some(pos) = response.interact_pointer_pos() {
+                head = self.char_index_at(page, Self::point_in_page(pos, prect, self.zoom));
+            }
+            if let (Some(head), Some(sel)) = (head, self.selection) {
+                if sel.page == page {
+                    self.selection = Some(Selection { head, ..sel });
+                    self.refresh_selection();
                 }
             }
         }
         if response.drag_stopped() {
-            self.finalize_selection();
+            self.refresh_selection();
             return;
         }
         if response.clicked() {
@@ -2980,20 +3070,18 @@ impl FoliokeyApp {
             }
 
             if shift {
-                match &mut self.selection {
-                    Some(sel) if sel.page == page => sel.end = point,
-                    _ => {
-                        self.selection = Some(Selection {
-                            page,
-                            start: point,
-                            end: point,
-                        });
-                    }
+                let index = self.char_index_at(page, point);
+                if let Some(index) = index {
+                    let anchor = self
+                        .selection
+                        .filter(|sel| sel.page == page)
+                        .map_or(index, |sel| sel.anchor);
+                    self.select_chars(page, anchor, index);
                 }
-                self.finalize_selection();
                 return;
             }
 
+            self.clear_selection();
             let mut found = None;
             for h in &self.highlights {
                 if h.page as usize != page {
@@ -3431,7 +3519,7 @@ impl FoliokeyApp {
                     "m / `         set / jump to mark (uppercase = global)",
                     "b / gb / gB   bookmark / list here / list all",
                     "db            delete closest bookmark",
-                    "h<a-z>        highlight selected text with type",
+                    "h<a-z>        label the selected text as a highlight",
                     "gh / gH / dh  list here / list all / delete",
                     "y             copy selected text",
                     "u / <C-z>     undo annotation change",

@@ -67,9 +67,35 @@ pub fn ensure_keymap() -> Result<()> {
         return Ok(());
     }
 
+    let text = std::fs::read_to_string(&path)?;
+
+    // Older configs bound plain `h` to the prompt. `h` is now a prefix for
+    // `ha`..`hz`, so move the prompt to `h <enter>` without discarding custom
+    // lines.
+    let mut migrated = false;
+    let migrated_text = text
+        .lines()
+        .map(|line| {
+            let parts: Vec<_> = line.split_whitespace().collect();
+            if parts.len() == 2 && parts[0] == "add_highlight" && parts[1] == "h" {
+                migrated = true;
+                "add_highlight       h <enter>".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = if migrated {
+        let text = format!("{migrated_text}\n");
+        std::fs::write(&path, &text)?;
+        text
+    } else {
+        text
+    };
+
     // Inspect real bindings, not marker comments. This prevents a second
     // launch from appending the same defaults again to an existing config.
-    let text = std::fs::read_to_string(&path)?;
     let parsed: Vec<(&str, Vec<&str>)> = text
         .lines()
         .filter_map(|line| {
@@ -83,15 +109,23 @@ pub fn ensure_keymap() -> Result<()> {
         })
         .collect();
 
+    let matches = |keys: &Vec<&str>, key: &str| {
+        let wanted: Vec<_> = key.split_whitespace().collect();
+        keys.len() == wanted.len()
+            && keys
+                .iter()
+                .zip(wanted.iter())
+                .all(|(actual, expected)| actual == expected)
+    };
     let has_binding = |cmd: &str, key: &str| {
         parsed
             .iter()
-            .any(|(name, keys)| *name == cmd && keys.iter().any(|k| *k == key))
+            .any(|(name, keys)| *name == cmd && matches(keys, key))
     };
     let bound_except = |key: &str, except: &str| {
         parsed
             .iter()
-            .any(|(name, keys)| *name != except && keys.iter().any(|k| *k == key))
+            .any(|(name, keys)| *name != except && matches(keys, key))
     };
     let mut additions: Vec<String> = Vec::new();
     let mut add = |line: &str, cmd: &str, key: &str, except: &str| {
@@ -189,7 +223,18 @@ pub fn ensure_keymap() -> Result<()> {
     add("delete_bookmark     db", "delete_bookmark", "db", "");
     add("set_mark            m", "set_mark", "m", "");
     add("goto_mark           `", "goto_mark", "`", "");
-    add("add_highlight       h", "add_highlight", "h", "");
+    add(
+        "add_highlight       h <enter>",
+        "add_highlight",
+        "h <enter>",
+        "",
+    );
+    for kind in 'a'..='z' {
+        let name = format!("highlight_{kind}");
+        let seq = format!("h{kind}");
+        let line = format!("highlight_{kind}       {seq}");
+        add(&line, &name, &seq, "");
+    }
     add("show_highlights     gh", "show_highlights", "gh", "");
     add("show_all_highlights gH", "show_all_highlights", "gH", "");
     add("delete_highlight    dh", "delete_highlight", "dh", "");

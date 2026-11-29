@@ -139,6 +139,8 @@ pub enum Command {
     SetMark,
     GotoMark,
     AddHighlight,
+    /// `h` followed by a letter: label the current selection immediately.
+    HighlightLabeled(char),
     ShowHighlights,
     ShowAllHighlights,
     DeleteHighlight,
@@ -154,6 +156,14 @@ pub enum Command {
 
 impl Command {
     fn from_name(name: &str) -> Option<Self> {
+        if let Some(label) = name.strip_prefix("highlight_") {
+            let mut chars = label.chars();
+            if let (Some(kind), None) = (chars.next(), chars.next()) {
+                if kind.is_ascii_lowercase() {
+                    return Some(Self::HighlightLabeled(kind));
+                }
+            }
+        }
         Some(match name {
             "goto_beginning" => Self::GotoBeginning,
             "goto_end" => Self::GotoEnd,
@@ -367,6 +377,20 @@ mod tests {
 
         let q = stroke(Key::Q, false, false);
         assert_eq!(map.handle(q, 0), Some((Command::Quit, 1)));
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::H, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::A, false, false), 0),
+            Some((Command::HighlightLabeled('a'), 1))
+        );
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::H, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::Enter, false, false), 0),
+            Some((Command::AddHighlight, 1))
+        );
 
         let plus = stroke(Key::Plus, false, false);
         let shift_equal = stroke(Key::Equals, false, true);

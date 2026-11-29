@@ -2,7 +2,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use mupdf::pdf::PdfDocument as MuPdfDocument;
-use mupdf::{Colorspace, DestinationKind, Matrix, Outline, Quad, TextExtractOptions};
+use mupdf::text_page::TextBlockType;
+use mupdf::{
+    Colorspace, DestinationKind, Matrix, Outline, Quad, TextExtractOptions, TextPageFlags,
+};
 
 #[derive(Clone, Debug)]
 pub struct RectPoints {
@@ -24,10 +27,6 @@ impl RectPoints {
         }
     }
 
-    pub fn intersects(&self, other: &Self) -> bool {
-        self.x0 < other.x1 && self.x1 > other.x0 && self.y0 < other.y1 && self.y1 > other.y0
-    }
-
     pub fn tuple(&self) -> (f32, f32, f32, f32) {
         (self.x0, self.y0, self.x1, self.y1)
     }
@@ -41,8 +40,16 @@ pub struct SearchHit {
 
 #[derive(Clone, Debug)]
 pub struct Word {
-    pub text: String,
     pub rect: RectPoints,
+}
+
+/// A single character with its page-local box and reading-order line id.
+/// Used for native, character-accurate text selection.
+#[derive(Clone, Debug)]
+pub struct SelectableChar {
+    pub ch: char,
+    pub rect: RectPoints,
+    pub line: usize,
 }
 
 /// An interactive link extracted from a PDF page. Coordinates are page-local
@@ -239,6 +246,38 @@ impl PdfDocument {
         Ok(hits)
     }
 
+    /// Characters in reading order, with one tight box per glyph. Whitespace
+    /// characters are kept so copied text keeps word boundaries.
+    pub fn chars(&self, page: usize) -> Vec<SelectableChar> {
+        let Ok(mupdf_page) = self.inner.load_page(page as i32) else {
+            return Vec::new();
+        };
+        let Ok(text) = mupdf_page.to_text_page(TextPageFlags::ACCURATE_BBOXES) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (block_index, block) in text.blocks().enumerate() {
+            if block.r#type() != TextBlockType::Text {
+                continue;
+            }
+            for (line_index, line) in block.lines().enumerate() {
+                for glyph in line.chars() {
+                    let Some(ch) = glyph.char() else {
+                        continue;
+                    };
+                    out.push(SelectableChar {
+                        ch,
+                        rect: RectPoints::from_quad(&glyph.quad()),
+                        // Blocks and lines are unique within a text page; the
+                        // offset keeps line ids distinct across blocks.
+                        line: block_index * 4096 + line_index,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     pub fn words(&self, page: usize) -> Result<Vec<Word>> {
         let page = self.inner.load_page(page as i32)?;
         let opts = TextExtractOptions::default();
@@ -246,7 +285,6 @@ impl PdfDocument {
             .words(opts)?
             .into_iter()
             .map(|w| Word {
-                text: w.text,
                 rect: RectPoints {
                     x0: w.bounds.x0,
                     y0: w.bounds.y0,

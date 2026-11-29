@@ -16,7 +16,8 @@ A keyboard-first PDF reader that remembers where you were.
 - Search (`/`, `n`, `N`) with per-result highlights
 - Marks (`m` + letter, `` ` `` + letter; uppercase marks are global across documents)
 - Bookmarks (`b`, `gb`, `db`)
-- Text highlights by dragging over words, then pressing `h` + a letter (`a`–`z`)
+- Character-accurate text selection that highlights glyphs instead of drawing a rough rectangle
+- Press `h` + a letter (`a`–`z`) to label the selection as a highlight, or `y` to yank it
 - Double-click selects a word, triple-click a line, and Shift+click extends the selection
 - Ctrl/Cmd+click follows internal PDF links; PDF page labels (e.g. roman front matter) work in the status bar and page prompt
 - Undo/redo annotation changes (`u` / `<C-z>`, `<C-r>` / `<C-y>`) and export annotations as JSON or Markdown from the palette
@@ -51,7 +52,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
-| drag / double-click / triple-click / Shift+click | Select words / word / line / extend |
+| drag / double-click / triple-click / Shift+click | Select text / word / line / extend |
 | Ctrl/Cmd+click | Follow an internal PDF link |
 | `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
