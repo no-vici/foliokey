@@ -4,30 +4,42 @@
 \setuphead[section][style=\bfa]
 \setupitemize[each][indentnext=no]
 
-% Keycaps follow Sioyek's own TikZ macro. Needs ConTeXt's TikZ module (PGF).
-\usemodule[tikz]
-\usetikzlibrary[backgrounds,calc]
-
-\def\keystroke#1{%
-  \starttikzpicture[baseline=(key.base), very thin, line cap=round, black, rounded corners=0pt]%
-    \node [draw, fill=white, fill opacity=1, rectangle, rounded corners=2pt, inner sep=1pt, minimum width=1.2em, font=\ss\tfx] (key) {#1\strut};
-    \startscope[on background layer]
-      \draw [rounded corners=1pt, fill=white] ($ (key.north west) + (-2pt, 2pt) $) rectangle ($ (key.south east) + (2pt, -2pt) $);
-      \fill [gray!60] ($ (key.south west) + (2pt, 0.1pt) $) -- ($ (key.south west) + (-1pt, -2pt) $)
-                  -- ($ (key.south east) + (1pt, -2pt) $)  -- ($ (key.south east) + (-2pt, 0.1pt) $) -- cycle;
-      \fill [gray!60] ($ (key.south east) + (-0.1pt, 2pt) $) -- ($ (key.south east) + (2pt, -1pt) $)
-                  -- ($ (key.north east) + (2pt, 1pt) $)    -- ($ (key.north east) + (-0.1pt, -2pt) $) -- cycle;
-    \stopscope
-    \draw ($ (key.north west) + (0.1pt, -2pt) $) -- ($ (key.north west) + (-2pt, 1pt) $);
-    \draw ($ (key.north west) + (2pt, -0.1pt) $) -- ($ (key.north west) + (-1pt, 2pt) $);
-    \draw ($ (key.north east) + (-0.1pt, -2pt) $) -- ($ (key.north east) + (2pt, 1pt) $);
-    \draw ($ (key.north east) + (-2pt, -0.1pt) $) -- ($ (key.north east) + (1pt, 2pt) $);
-    \draw ($ (key.south west) + (0.1pt, 2pt) $) -- ($ (key.south west) + (-2pt, -1pt) $);
-    \draw ($ (key.south west) + (2pt, 0.1pt) $) -- ($ (key.south west) + (-1pt, -2pt) $);
-    \draw ($ (key.south east) + (-0.1pt, 2pt) $) -- ($ (key.south east) + (2pt, -1pt) $);
-    \draw ($ (key.south east) + (-2pt, 0.1pt) $) -- ($ (key.south east) + (-1pt, -2pt) $);
-  \stoptikzpicture%
+% Native MetaPost keycaps: text, face, shadow and highlight in one graphic.
+% No TikZ/PGF dependency; the rounded plate is lifted from Sioyek's shape.
+\def\roundrect#1#2#3#4#5{%
+  (#1+#5,#2) -- (#1+#3-#5,#2){right} .. {up}(#1+#3,#2+#5) --
+  (#1+#3,#2+#4-#5){up} .. {left}(#1+#3-#5,#2+#4) --
+  (#1+#5,#2+#4){left} .. {down}(#1,#2+#4-#5) --
+  (#1,#2+#5){down} .. {right}(#1+#5,#2) -- cycle
 }
+
+\startuseMPgraphic{keycap}{label}
+  begingroup ;
+    picture txt ;
+    txt := textext("\ss\tfx\strut " & "\MPvar{label}") ;
+    path tb ; tb := boundingbox txt ;
+    numeric tw, th, fw, fh, r, d, b ;
+    tw := xpart urcorner tb - xpart llcorner tb ;
+    th := ypart urcorner tb - ypart llcorner tb ;
+    fw := max(tw + 7pt, 11pt) ;
+    fh := max(th + 5pt, 11pt) ;
+    r := 2.2pt ;
+    d := 1.6pt ;
+    b := 4pt ;
+
+    fill \roundrect{d}{-b-d}{fw}{fh}{r} withcolor 0.68white ;
+    draw \roundrect{d}{-b-d}{fw}{fh}{r} withcolor 0.35black withpen pencircle scaled 0.35pt ;
+    fill \roundrect{0}{-b}{fw}{fh}{r} withcolor white ;
+    draw \roundrect{0}{-b}{fw}{fh}{r} withcolor black withpen pencircle scaled 0.4pt ;
+    draw (r,fh-b-0.85pt) -- (fw-r,fh-b-0.85pt) withcolor 0.86white withpen pencircle scaled 0.35pt ;
+
+    draw txt shifted (((fw-tw)/2) - xpart llcorner tb, 0) ;
+  endgroup ;
+\stopuseMPgraphic
+
+% ConTeXt puts the graphic's lowest point on the baseline; lower it so the
+% keycap text baseline lines up with the surrounding text, like Sioyek's node.
+\def\keystroke#1{\dontleavehmode\lower4pt\hbox{\useMPgraphic{keycap}{label=#1}}}
 
 \startluacode
   interfaces.definecommand("keycombo", {

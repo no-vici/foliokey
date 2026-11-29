@@ -15,7 +15,7 @@ First public release of **foliokey**, a keyboard-first PDF reader written in Rus
 - MD5 document identity and auto-reload that preserves annotations after recompilation
 - Graphical print dialog with CUPS options: paper size, orientation, duplex, page set, collate, reverse, number-up, scaling and custom media
 - Bundled Folio + Keycap icon for the window, `.desktop` launcher and system menus
-- Sioyek-style tutorial PDF with Sioyek's own TikZ keycap macro for every shortcut
+- Sioyek-style tutorial PDF with native MetaPost keycaps for every shortcut
 
 ## Downloads
 
