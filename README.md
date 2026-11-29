@@ -6,7 +6,7 @@
 
 A keyboard-first PDF reader that remembers where you were.
 
-`foliokey` is a small, clean-room PDF reader built with Rust, egui/eframe and MuPDF. It implements a deliberately narrow subset of the Sioyek workflow: vim-like navigation, recent-document switching, search, marks, bookmarks and highlights. No SyncTeX, no touch UI, no scripting, no embedded annotations.
+`foliokey` is a small, adopted PDF reader built with Rust, egui/eframe and MuPDF. It implements a deliberately narrow subset of the Sioyek workflow: vim-like navigation, recent-document switching, search, marks, bookmarks and highlights. No SyncTeX, no touch UI, no scripting, no embedded annotations.
 
 ## Features
 
@@ -80,12 +80,11 @@ A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; rebuild it with `
 The [first release](https://github.com/no-vici/foliokey/releases/tag/v0.1.0) ships binary tarballs built by GitHub Actions:
 
 - `foliokey-0.1.0-linux-x86_64.tar.gz`
-- `foliokey-0.1.0-macos-universal.tar.gz` — one binary for Intel and Apple Silicon
-- `foliokey-0.1.0-macos-x86_64.tar.gz`, `foliokey-0.1.0-macos-arm64.tar.gz` — single-arch variants
+- `foliokey-0.1.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
 
-The universal tarball contains a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Each tarball contains the `foliokey` binary, default `keys.config`/`prefs.config`, this README, the tutorial PDF and the SVG icon. Put the binary on your `PATH` and copy the configs to `~/.config/foliokey/` if you want to customize them.
+The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Open the DMG and drag `foliokey.app` to Applications. Configs, README, tutorial PDF and icon are bundled inside the app; the default config files are copied to `~/.config/foliokey/` on first run. The Linux tarball contains the binary, default configs, README, tutorial PDF and SVG icon.
 
-## Building on Manjaro / Arch
+## Building on Arch based system
 
 ### With the PKGBUILD
 

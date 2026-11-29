@@ -84,7 +84,7 @@ system          >   ext          0          0          0          0       1032  
 system          >   all    2400000    1049348    2400000          1   90001032   16000000    1000000     320000      16000     116000      80000     160000    2592080       2096       1400       1800       1160
 system          > 
 system          >   ini    2150727    1030769          0      53558          0     591054                                                                                       0                                 
-system          >   ptr      54313                  5340      54296                581705          0          0          0          0          0          0          9          0         28         11          0
+system          >   ptr      54313                  5340      54296                581683          0          0          0          0          0          0          9          0         28         11          0
 system          >   top      54314                495867     262146      49841     601753        370         39          5         12         42        282        250        250         50         25         10
 system          >   ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 system          > 
@@ -96,14 +96,14 @@ system          >   expansion depth       : min: 10000, max: 1000000, set: 10000
 system          > 
 system          >   luabytecode registers : 1031
 system          >   luabytecode bytes     : 16512 (0 MB)
-system          >   luastate bytes now    : 48896194 (46 MB)
-system          >   luastate bytes max    : 57359170 (54 MB)
+system          >   luastate bytes now    : 49694500 (47 MB)
+system          >   luastate bytes max    : 55083696 (52 MB)
 system          > 
 system          >   file callbacks        : 196
 system          >   saved callbacks       : 717
 system          >   direct callbacks      : 5
-system          >   function callbacks    : 1685
-system          >   value callbacks       : 562
+system          >   function callbacks    : 1689
+system          >   value callbacks       : 563
 system          >   message callbacks     : 0
 system          >   bytecode callbacks    : 637
 system          > 
@@ -114,7 +114,7 @@ system          >   mp text callbacks     : 0
 system          >   mp script callbacks   : 0
 system          >   mp log callbacks      : 0
 system          > 
-system          >   total callbacks       : 3802
+system          >   total callbacks       : 3807
 system          >   mp total callbacks    : 0
 system          >   backend callbacks     : 0
 system          > 
@@ -127,15 +127,15 @@ system          >   linebreak statistics  :                 89        89        
 system          > 
 system          >   hyphenation state     : checked         157
 system          >   hyphenation state     : exceptions        3
-system          >   hyphenation state     : hyphenated      229
+system          >   hyphenation state     : hyphenated      230
 system          >   hyphenation state     : lists           157
 system          >   hyphenation state     : nothing          98
-system          >   hyphenation state     : words           367
+system          >   hyphenation state     : words           370
 system          > 
 mkxl run stats  > used config file: selfautoparent:/texmf/web2c/texmfcnf.lua
 mkxl run stats  > used cache path: /home/codegpt/.context/tex/texmf-cache/luametatex-cache/context/5fe67e0bfe781ce0dde776fb1556f32e
-mkxl run stats  > resource resolver: loadtime 0.006 seconds, 0 scans with scantime 0.000 seconds, 0 shared scans, 18 found files, scanned paths: <none>
-mkxl run stats  > stored bytecode data: 531 modules (0.252 sec), 106 tables (0.019 sec), 637 chunks (0.271 sec)
+mkxl run stats  > resource resolver: loadtime 0.003 seconds, 0 scans with scantime 0.000 seconds, 0 shared scans, 18 found files, scanned paths: <none>
+mkxl run stats  > stored bytecode data: 531 modules (0.148 sec), 106 tables (0.007 sec), 637 chunks (0.155 sec)
 mkxl run stats  > traced context lua functions: maxstack: 1909, freed: 0, unreachable: 1909
 mkxl run stats  > cleaned up reserved nodes: 80 nodes, 7 lists of 445
 mkxl run stats  > node memory usage: 22 attribute, 10 attributelist, 10 fontspec, 1 glue, 135 gluespec, 1 kern, 661 mathspec, 2 penalty, 55 specification, 2 temp
@@ -143,17 +143,17 @@ mkxl run stats  > node list callback tasks: 17 unique task lists, 12 instances (
 mkxl run stats  > used backend: pdf
 mkxl run stats  > randomizer: resumed with value 0.046324381308666673
 mkxl run stats  > jobdata time: 0.001 seconds saving, 0.000 seconds loading
-mkxl run stats  > callbacks: file: 196, saved: 717, direct: 5, function: 1685, value: 562, message: 0, bytecode: 637, late 0, total: 3802 (951 per page)
+mkxl run stats  > callbacks: file: 196, saved: 717, direct: 5, function: 1689, value: 563, message: 0, bytecode: 637, late 0, total: 3807 (952 per page)
 mkxl run stats  > loaded patterns: en::1, load time: 0.000
 mkxl run stats  > loaded fonts: 5 files: latinmodernmathcompanion-regular.otf, latinmodern-math.otf, lmmono10-regular.otf, lmroman10-bold.otf, lmroman10-regular.otf
-mkxl run stats  > font engine: otf 3.150, afm 1.541, tfm 1.000, 7 instances, 2 shared in backend, 2 common vectors, 0 common hashes, load time 0.085 seconds 
-mkxl run stats  > math tweaking time: 0.025 seconds, 6 math goodie tables
+mkxl run stats  > font engine: otf 3.150, afm 1.541, tfm 1.000, 7 instances, 2 shared in backend, 2 common vectors, 0 common hashes, load time 0.065 seconds 
+mkxl run stats  > math tweaking time: 0.023 seconds, 6 math goodie tables
 mkxl run stats  > graphics processing time: 0.002 seconds including tex, 1 processed images, 1 unique asked, 1 bad names
-mkxl run stats  > font embedding time: 0.009 seconds, 3 fonts
+mkxl run stats  > font embedding time: 0.002 seconds, 3 fonts
 mkxl run stats  > result saved in file: foliokey-tutorial.pdf, compresslevel 1, objectcompresslevel 3, 16 streams, 1 uncompressed, 14 compressed, 1 not compressed, threshold 40
 mkxl run stats  > positions: 4 collected, 0 deltas, 0 shared partials, 0 partial entries
 mkxl run stats  > used platform: linux-64, type: unix, binary subtree: texmf-linux-64
 mkxl run stats  > used engine: luametatex version: 2.11.09, functionality level: 20260727, format id: 731, memory mode: 1, compiler: gcc, cversion: 23
 mkxl run stats  > tex properties: 495867 eqtb slots used of 2097152, 54296 control sequences, 262144 hash slots, 5340 misses, approximate memory usage: 112 MB
-mkxl run stats  > lua properties: engine: lua 5.5, format 6, used memory: 49 MB, ctx: 46 MB, max: 54 MB, symbol mask: utf (τεχ)
-mkxl run stats  > runtime: 0.482 seconds, 4 processed pages, 4 shipped pages, 8.307 pages/second
+mkxl run stats  > lua properties: engine: lua 5.5, format 6, used memory: 50 MB, ctx: 47 MB, max: 52 MB, symbol mask: utf (τεχ)
+mkxl run stats  > runtime: 0.289 seconds, 4 processed pages, 4 shipped pages, 13.851 pages/second
