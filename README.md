@@ -86,7 +86,7 @@ Pressing `<C-p>` opens a Print window modeled after xreader's GTK dialog:
 
 Foliokey sends the original PDF to `lp` with the equivalent CUPS `-o` options, so vector quality is preserved. Which options take effect depends on the printer/PPD driver; unsupported options are ignored by CUPS.
 
-A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; its keycaps are drawn with ConTeXt Lua + MetaPost, and you can rebuild it with `cd docs && context foliokey-tutorial.tex`.
+A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; its keycaps use Sioyek's own TikZ macro (ConTeXt `tikz` module/PGF required), and you can rebuild it with `cd docs && context foliokey-tutorial.tex`.
 
 ## Downloads
 

@@ -223,10 +223,10 @@ utilitydata.structures.counters.collected={
   { 0 },
  },
  ["realpage"]={
-  { 5 },
+  { 6 },
  },
  ["subpage"]={
-  { 5 },
+  { 6 },
  },
  ["table"]={
   { 0, 0 },
@@ -235,7 +235,7 @@ utilitydata.structures.counters.collected={
   { 0 },
  },
  ["userpage"]={
-  { 5 },
+  { 6 },
  },
 }
 
@@ -304,7 +304,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=5,
-   ["realpage"]=2,
+   ["realpage"]=3,
    ["section"]=4,
   },
   ["titledata"]={
@@ -360,7 +360,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=9,
-   ["realpage"]=3,
+   ["realpage"]=4,
    ["section"]=8,
   },
   ["titledata"]={
@@ -374,7 +374,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=10,
-   ["realpage"]=3,
+   ["realpage"]=4,
    ["section"]=9,
   },
   ["titledata"]={
@@ -402,7 +402,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=12,
-   ["realpage"]=4,
+   ["realpage"]=5,
    ["section"]=11,
   },
   ["titledata"]={
@@ -430,7 +430,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=14,
-   ["realpage"]=5,
+   ["realpage"]=6,
    ["section"]=13,
   },
   ["titledata"]={
@@ -475,6 +475,13 @@ utilitydata.structures.pages.collected={
  {
   ["block"]="bodypart",
   ["number"]=5,
+  ["numberdata"]=31,
+  ["prefixdata"]=32,
+  ["state"]="start",
+ },
+ {
+  ["block"]="bodypart",
+  ["number"]=6,
   ["numberdata"]=31,
   ["prefixdata"]=32,
   ["state"]="start",

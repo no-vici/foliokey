@@ -4,47 +4,32 @@
 \setuphead[section][style=\bfa]
 \setupitemize[each][indentnext=no]
 
-\definecolor[key side][rgb=0.62,0.62,0.62]
-\defineoverlay[keycap][\useMPgraphic{keycap}]
+% Keycaps follow Sioyek's own TikZ macro. Needs ConTeXt's TikZ module (PGF).
+\usemodule[tikz]
+\usetikzlibrary[backgrounds,calc]
 
-\startuseMPgraphic{keycap}
-  begingroup ;
-    w := OverlayWidth ;
-    h := OverlayHeight + OverlayDepth ;
-    d := 1.2pt ;
-
-    fill fullsquare xyscaled (w+2d,h+2d) shifted (-d,-d) withcolor white ;
-    draw fullsquare xyscaled (w+2d,h+2d) shifted (-d,-d) withcolor black ;
-
-    fill ((d,-d) -- (w+d,-d) -- (w,0) -- (0,0) -- cycle) withcolor \MPcolor{key side} ;
-    fill ((w,0) -- (w+d,d) -- (w+d,h+d) -- (w,h) -- cycle) withcolor \MPcolor{key side} ;
-
-    draw (0.4pt,h-1.6pt) -- (-0.8pt,h-0.4pt) withpen pencircle scaled 0.25pt ;
-    draw (2pt,h-0.2pt) -- (0.2pt,h+1.2pt) withpen pencircle scaled 0.25pt ;
-    draw (w-0.4pt,h-1.6pt) -- (w+0.8pt,h-0.4pt) withpen pencircle scaled 0.25pt ;
-    draw (w-2pt,h-0.2pt) -- (w-0.2pt,h+1.2pt) withpen pencircle scaled 0.25pt ;
-    draw (0.4pt,1.6pt) -- (-0.8pt,0.4pt) withpen pencircle scaled 0.25pt ;
-    draw (2pt,0.2pt) -- (0.2pt,-1.2pt) withpen pencircle scaled 0.25pt ;
-    draw (w-0.4pt,1.6pt) -- (w+0.8pt,0.4pt) withpen pencircle scaled 0.25pt ;
-    draw (w-2pt,0.2pt) -- (w-0.2pt,-1.2pt) withpen pencircle scaled 0.25pt ;
-  endgroup ;
-\stopuseMPgraphic
+\def\keystroke#1{%
+  \starttikzpicture[baseline=(key.base), very thin, line cap=round, black, rounded corners=0pt]%
+    \node [draw, fill=white, fill opacity=1, rectangle, rounded corners=2pt, inner sep=1pt, minimum width=1.2em, font=\ss\tfx] (key) {#1\strut};
+    \startscope[on background layer]
+      \draw [rounded corners=1pt, fill=white] ($ (key.north west) + (-2pt, 2pt) $) rectangle ($ (key.south east) + (2pt, -2pt) $);
+      \fill [gray!60] ($ (key.south west) + (2pt, 0.1pt) $) -- ($ (key.south west) + (-1pt, -2pt) $)
+                  -- ($ (key.south east) + (1pt, -2pt) $)  -- ($ (key.south east) + (-2pt, 0.1pt) $) -- cycle;
+      \fill [gray!60] ($ (key.south east) + (-0.1pt, 2pt) $) -- ($ (key.south east) + (2pt, -1pt) $)
+                  -- ($ (key.north east) + (2pt, 1pt) $)    -- ($ (key.north east) + (-0.1pt, -2pt) $) -- cycle;
+    \stopscope
+    \draw ($ (key.north west) + (0.1pt, -2pt) $) -- ($ (key.north west) + (-2pt, 1pt) $);
+    \draw ($ (key.north west) + (2pt, -0.1pt) $) -- ($ (key.north west) + (-1pt, 2pt) $);
+    \draw ($ (key.north east) + (-0.1pt, -2pt) $) -- ($ (key.north east) + (2pt, 1pt) $);
+    \draw ($ (key.north east) + (-2pt, -0.1pt) $) -- ($ (key.north east) + (1pt, 2pt) $);
+    \draw ($ (key.south west) + (0.1pt, 2pt) $) -- ($ (key.south west) + (-2pt, -1pt) $);
+    \draw ($ (key.south west) + (2pt, 0.1pt) $) -- ($ (key.south west) + (-1pt, -2pt) $);
+    \draw ($ (key.south east) + (-0.1pt, 2pt) $) -- ($ (key.south east) + (2pt, -1pt) $);
+    \draw ($ (key.south east) + (-2pt, 0.1pt) $) -- ($ (key.south east) + (-1pt, -2pt) $);
+  \stoptikzpicture%
+}
 
 \startluacode
-  local function onekey(label)
-    context.inframed({
-      background = "keycap", frame = "on", framecolor = "black",
-      rulethickness = "0.4pt", corner = "round", offset = "2pt", strut = "yes",
-    }, function()
-      context("\\ss\\tfx ") context(label)
-    end)
-  end
-
-  interfaces.definecommand("keystroke", {
-    arguments = { { "content", "string" } },
-    macro = onekey,
-  })
-
   interfaces.definecommand("keycombo", {
     arguments = { { "content", "string" } },
     macro = function(spec)
@@ -52,7 +37,7 @@
       for part in string.gmatch(spec, "[^+]+") do
         if part ~= "" then
           if not first then context("+") end
-          onekey(part)
+          context("\\keystroke{") context(part) context("}")
           first = false
         end
       end
@@ -181,7 +166,8 @@ still be run from the palette.
   \item Press \keystroke{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. A selection spanning pages creates one highlight row per page, but a single \keystroke{u} undoes the whole group. \keystroke{h} then \keystroke{Enter} still opens the old prompt.
   \item \keystroke{gh} lists highlights in the current document; \keystroke{gH} lists highlights across all documents.
   \item Select a highlight in the list or click it on the page, then press \keystroke{dh} to delete it.
-  \item Press \keystroke{u} or \keycombo{Ctrl+z} to undo the last bookmark or highlight change; \keycombo{Ctrl+r} or \keycombo{Ctrl+y} redoes it. Undo history is scoped to the document you were reading.
+  \item Press \keystroke{u} or \keycombo{Ctrl+z} to undo the last bookmark or highlight change.
+    \keycombo{Ctrl+r} or \keycombo{Ctrl+y} redoes it; undo history is scoped to the document you were reading.
   \item Run \type{export_annotations_json} or \type{export_annotations_markdown} from the \keystroke{:} palette to back up the current document's bookmarks, highlights and marks.
 \stopitemize
 
