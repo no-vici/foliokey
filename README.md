@@ -28,7 +28,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Page rendering on a background thread with a cached layout for large documents
 - Auto-reload when the open PDF is rewritten (e.g. after a ConTeXt/LaTeX build)
 - Bundled SVG/PNG icon used for the window, `.desktop` launcher and system menus
-- Per-document position and zoom restored on startup
+- Per-document position, zoom and page layout restored on startup; dark mode persists in `prefs.config`
 - Keymap is plain text; highlight color palette lives in `src/app.rs` (`color_for_kind`)
 
 ## Default keys

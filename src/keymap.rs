@@ -67,6 +67,16 @@ impl Stroke {
             "pagedown" => Key::PageDown,
             "home" => Key::Home,
             "end" => Key::End,
+            // egui 0.37 already accepts these through Key::from_name, but map
+            // them explicitly so older/newer egui releases cannot silently
+            // drop punctuation bindings from keys.config.
+            "`" => Key::Backtick,
+            "/" => Key::Slash,
+            ":" => Key::Colon,
+            "?" => Key::Questionmark,
+            "+" => Key::Plus,
+            "-" => Key::Minus,
+            "=" => Key::Equals,
             _ if lower.starts_with('f') && lower.len() > 1 => {
                 match Key::from_name(&format!("F{}", &lower[1..])) {
                     Some(key) => key,
@@ -363,6 +373,40 @@ mod tests {
             alt: false,
             meta: false,
         }
+    }
+
+    #[test]
+    fn parses_punctuation_bindings() {
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::Backtick, false, false), 0),
+            Some((Command::GotoMark, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::Slash, false, false), 0),
+            Some((Command::Search, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::Colon, false, false), 0),
+            Some((Command::CommandPalette, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::Questionmark, false, false), 0),
+            Some((Command::Help, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::Equals, false, false), 0),
+            Some((Command::ZoomIn, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::Minus, false, false), 0),
+            Some((Command::ZoomOut, 1))
+        );
     }
 
     #[test]

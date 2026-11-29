@@ -16,6 +16,7 @@ pub struct DocRecord {
     pub zoom: f64,
     pub offset_x: f64,
     pub offset_y: f64,
+    pub page_layout: String,
     pub last_access: i64,
 }
 
@@ -72,6 +73,7 @@ impl Db {
                 zoom        REAL NOT NULL DEFAULT 1.0,
                 offset_x    REAL NOT NULL DEFAULT 0.0,
                 offset_y    REAL NOT NULL DEFAULT 0.0,
+                page_layout TEXT NOT NULL DEFAULT 'single',
                 last_access INTEGER NOT NULL DEFAULT 0
             );
 
@@ -107,6 +109,18 @@ impl Db {
             );
             ",
         )?;
+
+        // Databases created before dual-page support need the new column.
+        let columns = conn
+            .prepare("PRAGMA table_info(documents)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if !columns.iter().any(|name| name == "page_layout") {
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN page_layout TEXT NOT NULL DEFAULT 'single'",
+                [],
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -162,7 +176,7 @@ impl Db {
     pub fn document_by_id(&self, id: i64) -> Result<Option<DocRecord>> {
         self.conn
             .query_row(
-                "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,last_access FROM documents WHERE id=?1",
+                "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access FROM documents WHERE id=?1",
                 params![id],
                 |r| Ok(DocRecord {
                     id: r.get(0)?,
@@ -173,7 +187,8 @@ impl Db {
                     zoom: r.get(5)?,
                     offset_x: r.get(6)?,
                     offset_y: r.get(7)?,
-                    last_access: r.get(8)?,
+                    page_layout: r.get(8)?,
+                    last_access: r.get(9)?,
                 }),
             )
             .optional()
@@ -182,7 +197,7 @@ impl Db {
 
     pub fn recent(&self, limit: usize) -> Result<Vec<DocRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,last_access FROM documents ORDER BY last_access DESC LIMIT ?1",
+            "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access FROM documents ORDER BY last_access DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok(DocRecord {
@@ -194,7 +209,8 @@ impl Db {
                 zoom: r.get(5)?,
                 offset_x: r.get(6)?,
                 offset_y: r.get(7)?,
-                last_access: r.get(8)?,
+                page_layout: r.get(8)?,
+                last_access: r.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -204,10 +220,17 @@ impl Db {
         Ok(out)
     }
 
-    pub fn save_position(&self, id: i64, zoom: f64, offset_x: f64, offset_y: f64) -> Result<()> {
+    pub fn save_position(
+        &self,
+        id: i64,
+        zoom: f64,
+        offset_x: f64,
+        offset_y: f64,
+        page_layout: &str,
+    ) -> Result<()> {
         self.conn.execute(
-            "UPDATE documents SET zoom=?2, offset_x=?3, offset_y=?4, last_access=?5 WHERE id=?1",
-            params![id, zoom, offset_x, offset_y, Self::now()],
+            "UPDATE documents SET zoom=?2, offset_x=?3, offset_y=?4, page_layout=?5, last_access=?6 WHERE id=?1",
+            params![id, zoom, offset_x, offset_y, page_layout, Self::now()],
         )?;
         Ok(())
     }
@@ -299,7 +322,7 @@ impl Db {
 
     pub fn all_bookmarks(&self) -> Result<Vec<(DocRecord, Bookmark)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.last_access,
+            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
                     b.id,b.desc,b.page,b.x,b.y,b.created
              FROM bookmarks b JOIN documents d ON d.id=b.doc_id
              ORDER BY d.last_access DESC, b.page, b.y",
@@ -315,15 +338,16 @@ impl Db {
                     zoom: r.get(5)?,
                     offset_x: r.get(6)?,
                     offset_y: r.get(7)?,
-                    last_access: r.get(8)?,
+                    page_layout: r.get(8)?,
+                    last_access: r.get(9)?,
                 },
                 Bookmark {
-                    id: r.get(9)?,
-                    desc: r.get(10)?,
-                    page: r.get(11)?,
-                    x: r.get(12)?,
-                    y: r.get(13)?,
-                    created: r.get(14)?,
+                    id: r.get(10)?,
+                    desc: r.get(11)?,
+                    page: r.get(12)?,
+                    x: r.get(13)?,
+                    y: r.get(14)?,
+                    created: r.get(15)?,
                 },
             ))
         })?;
@@ -410,13 +434,13 @@ impl Db {
 
     pub fn all_highlights(&self) -> Result<Vec<(DocRecord, Highlight)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.last_access,
+            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
                     h.id,h.kind,h.page,h.text,h.rects,h.created
              FROM highlights h JOIN documents d ON d.id=h.doc_id
              ORDER BY d.last_access DESC, h.page, h.id",
         )?;
         let rows = stmt.query_map([], |r| {
-            let json: String = r.get(13)?;
+            let json: String = r.get(14)?;
             let rects: Vec<(f32, f32, f32, f32)> = serde_json::from_str(&json).unwrap_or_default();
             Ok((
                 DocRecord {
@@ -428,15 +452,16 @@ impl Db {
                     zoom: r.get(5)?,
                     offset_x: r.get(6)?,
                     offset_y: r.get(7)?,
-                    last_access: r.get(8)?,
+                    page_layout: r.get(8)?,
+                    last_access: r.get(9)?,
                 },
                 Highlight {
-                    id: r.get(9)?,
-                    kind: r.get(10)?,
-                    page: r.get(11)?,
-                    text: r.get(12)?,
+                    id: r.get(10)?,
+                    kind: r.get(11)?,
+                    page: r.get(12)?,
+                    text: r.get(13)?,
                     rects,
-                    created: r.get(14)?,
+                    created: r.get(15)?,
                 },
             ))
         })?;

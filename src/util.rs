@@ -58,6 +58,32 @@ pub fn load_dark_mode() -> bool {
         .unwrap_or(false)
 }
 
+/// Persist the F8 toggle back into `prefs.config` without discarding comments.
+pub fn save_dark_mode(enabled: bool) -> Result<()> {
+    let path = prefs_path();
+    let original = std::fs::read_to_string(&path).unwrap_or_default();
+    let value = if enabled { "1" } else { "0" };
+    let mut replaced = false;
+    let mut lines: Vec<String> = original
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if !replaced && trimmed.starts_with("dark_mode") {
+                replaced = true;
+                format!("dark_mode       {value}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !replaced {
+        lines.push(format!("dark_mode       {value}"));
+    }
+    std::fs::create_dir_all(path.parent().context("no prefs parent")?)?;
+    std::fs::write(path, format!("{}\n", lines.join("\n")))?;
+    Ok(())
+}
+
 /// Ensure the user keymap exists, seeding it from the shipped default.
 pub fn ensure_keymap() -> Result<()> {
     let path = keymap_path();

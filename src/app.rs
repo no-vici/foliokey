@@ -16,12 +16,15 @@ use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
 use crate::pdf::{PdfDocument, RectPoints, SearchHit, SelectableChar, Word};
 use crate::util::{
-    checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, title_from_path,
+    checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, save_dark_mode,
+    title_from_path,
 };
 
 const PAGE_GAP: f32 = 18.0;
 const DUAL_PAGE_GAP: f32 = 12.0;
-const MAX_CACHED_TEXTURES: usize = 10;
+/// Dual-page rows need two textures each, and recompiling a PDF invalidates
+/// all of them at once. Keep enough for roughly 16 facing-page rows.
+const MAX_CACHED_TEXTURES: usize = 32;
 
 const COMMANDS: &[(&str, &str, Command)] = &[
     ("goto_beginning", "gg · first page", Command::GotoBeginning),
@@ -458,6 +461,22 @@ enum PageLayout {
 }
 
 impl PageLayout {
+    fn storage_name(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::DualEvenLeft => "even-left",
+            Self::DualOddLeft => "odd-left",
+        }
+    }
+
+    fn from_storage(value: &str) -> Self {
+        match value {
+            "even-left" => Self::DualEvenLeft,
+            "odd-left" => Self::DualOddLeft,
+            _ => Self::Single,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Single => "single page",
@@ -1055,6 +1074,10 @@ impl FoliokeyApp {
             .map(|d| d.zoom as f32)
             .filter(|z| z.is_finite() && *z > 0.0)
             .unwrap_or(1.0);
+        self.page_layout = saved
+            .as_ref()
+            .map(|d| PageLayout::from_storage(&d.page_layout))
+            .unwrap_or(PageLayout::Single);
         self.rebuild_layout();
         self.offset_y = saved.as_ref().map(|d| d.offset_y as f32).unwrap_or(0.0);
         self.offset_x = saved.as_ref().map(|d| d.offset_x as f32).unwrap_or(0.0);
@@ -1065,6 +1088,11 @@ impl FoliokeyApp {
         self.selection_rects.clear();
         self.selection_text.clear();
         self.selected_highlight = None;
+        // Undo entries are session-only and carry a doc_id. A reload can
+        // change that id (e.g. when two files share an MD5), so stale entries
+        // must not survive into the newly opened document.
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.reload_annotations()?;
         self.clamp_scroll();
         self.status = format!("Opened {}", title);
@@ -1221,6 +1249,7 @@ impl FoliokeyApp {
                 self.zoom as f64,
                 self.offset_x as f64,
                 self.offset_y as f64,
+                self.page_layout.storage_name(),
             ) {
                 log::warn!("could not save position: {e:#}");
             }
@@ -1613,6 +1642,9 @@ impl FoliokeyApp {
                 self.dark_mode = !self.dark_mode;
                 self.textures.clear();
                 self.texture_order.clear();
+                if let Err(e) = save_dark_mode(self.dark_mode) {
+                    log::warn!("could not save dark mode: {e:#}");
+                }
                 self.status = if self.dark_mode {
                     "dark mode on".to_string()
                 } else {
@@ -2349,17 +2381,18 @@ impl FoliokeyApp {
     /// Delete the highlight currently highlighted in the `gh` selector.
     fn delete_selected_selector_highlight(&mut self) {
         self.selector_delete_pending = false;
-        let id = {
+        let (id, query, selected, kind) = {
             let Some(selector) = &self.selector else {
                 return;
             };
             let Some(&index) = selector.order.get(selector.selected) else {
                 return;
             };
-            match selector.items[index].action {
+            let id = match selector.items[index].action {
                 SelectorAction::GotoHighlight(id) => id,
                 _ => return,
-            }
+            };
+            (id, selector.query.clone(), selector.selected, selector.kind)
         };
         let Some(highlight) = self.db.highlight_by_id(id).ok().flatten() else {
             self.status = "highlight not found".to_string();
@@ -2372,8 +2405,12 @@ impl FoliokeyApp {
         self.record_undo(|doc_id| UndoOp::HighlightDeleted(doc_id, highlight));
         self.reload_annotations().ok();
         self.selected_highlight = None;
-        self.selector = None;
-        self.status = "highlight deleted from list · u to undo".to_string();
+        // Keep the list open so several old highlights can be removed in a
+        // row. Preserve the filter and the cursor (clamped by the rebuild).
+        if kind == SelectorKind::Highlights {
+            self.open_highlights_selector_with(query, selected);
+        }
+        self.status = "highlight deleted from list · u to undo · dh again".to_string();
     }
 
     fn delete_nearest_bookmark(&mut self) {
@@ -2677,6 +2714,11 @@ impl FoliokeyApp {
     }
 
     fn open_highlights_selector(&mut self) {
+        self.open_highlights_selector_with(String::new(), 0);
+    }
+
+    /// Rebuild the `gh` list while preserving the user's filter and cursor.
+    fn open_highlights_selector_with(&mut self, query: String, selected: usize) {
         let mut items = Vec::new();
         for h in &self.highlights {
             let preview = if h.text.chars().count() > 90 {
@@ -2697,10 +2739,10 @@ impl FoliokeyApp {
         self.selector = Some(Selector {
             kind: SelectorKind::Highlights,
             title: "Highlights".to_string(),
-            query: String::new(),
+            query,
             items,
             order: Vec::new(),
-            selected: 0,
+            selected,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -3008,13 +3050,30 @@ impl FoliokeyApp {
         }
     }
 
+    /// Queue a render for one page unless it is already cached or in flight.
+    fn request_page_render(&mut self, page: usize, ctx: &egui::Context) {
+        let key = texture_key(page, self.zoom, self.dark_mode);
+        if self.textures.contains_key(&key) || !self.pending_renders.insert(key) {
+            return;
+        }
+        let _ = self.render_tx.send(RenderMsg::RenderPage {
+            gen: self.doc_gen,
+            key,
+            page,
+            zoom: self.zoom,
+            dark_mode: self.dark_mode,
+            ctx: ctx.clone(),
+        });
+    }
+
     fn draw_pages(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = &self.doc else { return };
+        let page_count = doc.page_count;
         let first = self.page_at_y(self.offset_y).saturating_sub(1);
         let last = self
             .page_at_y(self.offset_y + self.viewport.y)
             .saturating_add(1)
-            .min(doc.page_count.saturating_sub(1));
+            .min(page_count.saturating_sub(1));
 
         for page in first..=last {
             let Some(prect) = self.page_rect(page) else {
@@ -3035,16 +3094,7 @@ impl FoliokeyApp {
                     Color32::from_gray(248)
                 };
                 ui.painter().rect_filled(prect, 0.0, bg);
-                if self.pending_renders.insert(key) {
-                    let _ = self.render_tx.send(RenderMsg::RenderPage {
-                        gen: self.doc_gen,
-                        key,
-                        page,
-                        zoom: self.zoom,
-                        dark_mode: self.dark_mode,
-                        ctx: ui.ctx().clone(),
-                    });
-                }
+                self.request_page_render(page, ui.ctx());
             }
             ui.painter().rect_stroke(
                 prect,
@@ -3054,6 +3104,17 @@ impl FoliokeyApp {
             );
             self.draw_overlays(ui.painter(), page, prect);
             self.handle_page_interaction(ui, page, prect);
+        }
+
+        // Warm one or two rows outside the viewport so scrolling in dual-page
+        // mode does not have to wait for MuPDF on every step.
+        let pre_lo = first.saturating_sub(2);
+        let pre_hi = (last + 2).min(page_count.saturating_sub(1));
+        for page in pre_lo..=pre_hi {
+            if page >= first && page <= last {
+                continue;
+            }
+            self.request_page_render(page, ui.ctx());
         }
     }
 
@@ -3830,6 +3891,18 @@ mod tests {
             page_pairs(2, PageLayout::Single),
             vec![(Some(0), None), (Some(1), None)]
         );
+    }
+
+    #[test]
+    fn page_layout_storage_round_trips() {
+        for layout in [
+            PageLayout::Single,
+            PageLayout::DualEvenLeft,
+            PageLayout::DualOddLeft,
+        ] {
+            assert_eq!(PageLayout::from_storage(layout.storage_name()), layout);
+        }
+        assert_eq!(PageLayout::from_storage("unknown"), PageLayout::Single);
     }
 
     #[test]
