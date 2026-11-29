@@ -135,6 +135,79 @@ enum PrintRangeMode {
     Range,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintPaper {
+    Default,
+    A3,
+    A4,
+    A5,
+    B5,
+    Letter,
+    Legal,
+}
+
+impl PrintPaper {
+    fn cups(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::A3 => Some("A3"),
+            Self::A4 => Some("A4"),
+            Self::A5 => Some("A5"),
+            Self::B5 => Some("B5"),
+            Self::Letter => Some("Letter"),
+            Self::Legal => Some("Legal"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintOrientation {
+    Portrait,
+    Landscape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintSides {
+    OneSided,
+    LongEdge,
+    ShortEdge,
+}
+
+impl PrintSides {
+    fn cups(self) -> &'static str {
+        match self {
+            Self::OneSided => "one-sided",
+            Self::LongEdge => "two-sided-long-edge",
+            Self::ShortEdge => "two-sided-short-edge",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintPageSet {
+    All,
+    Odd,
+    Even,
+}
+
+impl PrintPageSet {
+    fn cups(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Odd => Some("odd"),
+            Self::Even => Some("even"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintScale {
+    None,
+    Shrink,
+    Fit,
+    Custom,
+}
+
 #[derive(Clone, Debug)]
 struct PrintDialog {
     open: bool,
@@ -143,7 +216,18 @@ struct PrintDialog {
     default_printer: Option<String>,
     mode: PrintRangeMode,
     range: String,
+    page_set: PrintPageSet,
     copies: u32,
+    collate: bool,
+    reverse: bool,
+    paper: PrintPaper,
+    orientation: PrintOrientation,
+    sides: PrintSides,
+    number_up: u32,
+    scale: PrintScale,
+    scale_percent: u32,
+    auto_rotate: bool,
+    use_document_size: bool,
     error: Option<String>,
 }
 
@@ -156,7 +240,18 @@ impl Default for PrintDialog {
             default_printer: None,
             mode: PrintRangeMode::All,
             range: String::new(),
+            page_set: PrintPageSet::All,
             copies: 1,
+            collate: false,
+            reverse: false,
+            paper: PrintPaper::Default,
+            orientation: PrintOrientation::Portrait,
+            sides: PrintSides::OneSided,
+            number_up: 1,
+            scale: PrintScale::None,
+            scale_percent: 100,
+            auto_rotate: true,
+            use_document_size: false,
             error: None,
         }
     }
@@ -1440,7 +1535,18 @@ impl FoliokeyApp {
             default_printer: default,
             mode: PrintRangeMode::All,
             range: current_page.to_string(),
+            page_set: PrintPageSet::All,
             copies: 1,
+            collate: false,
+            reverse: false,
+            paper: PrintPaper::Default,
+            orientation: PrintOrientation::Portrait,
+            sides: PrintSides::OneSided,
+            number_up: 1,
+            scale: PrintScale::None,
+            scale_percent: 100,
+            auto_rotate: true,
+            use_document_size: false,
             error: None,
         };
     }
@@ -1478,6 +1584,69 @@ impl FoliokeyApp {
             self.print_dialog.error = Some("copies must be 1-99".to_string());
             return;
         }
+        if dialog.number_up == 0 || dialog.number_up > 9 {
+            self.print_dialog.error = Some("pages per sheet must be 1-9".to_string());
+            return;
+        }
+        if dialog.scale_percent < 10 || dialog.scale_percent > 400 {
+            self.print_dialog.error = Some("scale must be 10-400%".to_string());
+            return;
+        }
+
+        // Translate the dialog options into CUPS job options. Sending the
+        // original PDF to `lp` keeps vector output and lets the print filters
+        // handle paper size, duplexing, scaling and number-up.
+        let mut opts: Vec<String> = Vec::new();
+        if let Some(media) = dialog.paper.cups() {
+            opts.push(format!("media={media}"));
+        }
+        if dialog.use_document_size {
+            if let Some(doc) = &self.doc {
+                let (mut width, mut height) = doc.page_size(0);
+                let landscape = dialog.orientation == PrintOrientation::Landscape
+                    || (dialog.auto_rotate && width > height);
+                if landscape && width < height {
+                    std::mem::swap(&mut width, &mut height);
+                }
+                if width > 0.0 && height > 0.0 {
+                    let w_mm = (width * 25.4 / 72.0).round() as u32;
+                    let h_mm = (height * 25.4 / 72.0).round() as u32;
+                    if w_mm > 0 && h_mm > 0 {
+                        opts.push(format!("media=Custom.{w_mm}x{h_mm}mm"));
+                    }
+                }
+            }
+        }
+        let landscape = dialog.orientation == PrintOrientation::Landscape
+            || (dialog.auto_rotate
+                && self
+                    .doc
+                    .as_ref()
+                    .is_some_and(|doc| doc.page_size(0).0 > doc.page_size(0).1));
+        if landscape {
+            opts.push("landscape".to_string());
+        }
+        opts.push(format!("sides={}", dialog.sides.cups()));
+        if let Some(page_set) = dialog.page_set.cups() {
+            opts.push(format!("page-set={page_set}"));
+        }
+        if dialog.collate {
+            opts.push("collate=true".to_string());
+        }
+        if dialog.reverse {
+            opts.push("outputorder=reverse".to_string());
+        }
+        if dialog.number_up > 1 {
+            opts.push(format!("number-up={}", dialog.number_up));
+            opts.push("number-up-layout=lrtb".to_string());
+        }
+        match dialog.scale {
+            // CUPS exposes one "fit to page" behaviour; both xreader-style
+            // shrink and fit map onto it.
+            PrintScale::Shrink | PrintScale::Fit => opts.push("fit-to-page".to_string()),
+            PrintScale::Custom => opts.push(format!("scaling={}", dialog.scale_percent)),
+            PrintScale::None => {}
+        }
 
         let mut cmd = std::process::Command::new("lp");
         cmd.arg("-n")
@@ -1487,16 +1656,21 @@ impl FoliokeyApp {
         if !range.is_empty() {
             cmd.arg("-P").arg(&range);
         }
+        for opt in opts {
+            cmd.arg("-o").arg(opt);
+        }
         cmd.arg(path);
         match cmd.spawn() {
             Ok(_) => {
                 self.print_dialog.open = false;
                 self.print_dialog.error = None;
                 self.status = format!(
-                    "printing to {} · {} copy(s) · pages {}",
+                    "printing to {} · {} copy(s) · pages {} · {} · {}",
                     printer,
                     dialog.copies,
-                    if range.is_empty() { "all" } else { &range }
+                    if range.is_empty() { "all" } else { &range },
+                    dialog.paper.cups().unwrap_or("printer default"),
+                    dialog.sides.cups()
                 );
             }
             Err(e) => self.print_dialog.error = Some(format!("print failed: {e}")),
@@ -2434,8 +2608,8 @@ impl FoliokeyApp {
 
         egui::Window::new("Print")
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_size(Vec2::new(420.0, 260.0))
-            .resizable(false)
+            .default_size(Vec2::new(560.0, 640.0))
+            .resizable(true)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label("Printer");
@@ -2458,7 +2632,7 @@ impl FoliokeyApp {
                     };
                     egui::ComboBox::from_id_salt("foliokey-printer")
                         .selected_text(label)
-                        .width(300.0)
+                        .width(360.0)
                         .show_ui(ui, |ui| {
                             for (index, printer) in dialog.printers.iter().enumerate() {
                                 let text = if dialog.default_printer.as_deref()
@@ -2474,27 +2648,192 @@ impl FoliokeyApp {
                 }
 
                 ui.separator();
-                ui.label("Pages");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut dialog.mode, PrintRangeMode::All, "All");
-                    ui.radio_value(
-                        &mut dialog.mode,
-                        PrintRangeMode::Current,
-                        format!("Current ({current_page})"),
+                ui.collapsing("Pages", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut dialog.mode, PrintRangeMode::All, "All");
+                        ui.radio_value(
+                            &mut dialog.mode,
+                            PrintRangeMode::Current,
+                            format!("Current ({current_page})"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut dialog.mode, PrintRangeMode::Range, "Range:");
+                        ui.add_enabled(
+                            dialog.mode == PrintRangeMode::Range,
+                            egui::TextEdit::singleline(&mut dialog.range).desired_width(160.0),
+                        );
+                    });
+                    ui.label("Range example: 1-3,5");
+                    ui.horizontal(|ui| {
+                        ui.label("Page set");
+                        egui::ComboBox::from_id_salt("foliokey-page-set")
+                            .selected_text(match dialog.page_set {
+                                PrintPageSet::All => "All pages",
+                                PrintPageSet::Odd => "Odd pages",
+                                PrintPageSet::Even => "Even pages",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut dialog.page_set,
+                                    PrintPageSet::All,
+                                    "All pages",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.page_set,
+                                    PrintPageSet::Odd,
+                                    "Odd pages",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.page_set,
+                                    PrintPageSet::Even,
+                                    "Even pages",
+                                );
+                            });
+                    });
+                    ui.checkbox(&mut dialog.reverse, "Reverse print order");
+                });
+
+                ui.collapsing("Layout", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Paper size");
+                        egui::ComboBox::from_id_salt("foliokey-paper")
+                            .selected_text(match dialog.paper {
+                                PrintPaper::Default => "Printer default",
+                                PrintPaper::A3 => "A3",
+                                PrintPaper::A4 => "A4",
+                                PrintPaper::A5 => "A5",
+                                PrintPaper::B5 => "B5",
+                                PrintPaper::Letter => "Letter",
+                                PrintPaper::Legal => "Legal",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    (PrintPaper::Default, "Printer default"),
+                                    (PrintPaper::A3, "A3"),
+                                    (PrintPaper::A4, "A4"),
+                                    (PrintPaper::A5, "A5"),
+                                    (PrintPaper::B5, "B5"),
+                                    (PrintPaper::Letter, "Letter"),
+                                    (PrintPaper::Legal, "Legal"),
+                                ] {
+                                    ui.selectable_value(&mut dialog.paper, value, label);
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Orientation");
+                        ui.radio_value(
+                            &mut dialog.orientation,
+                            PrintOrientation::Portrait,
+                            "Portrait",
+                        );
+                        ui.radio_value(
+                            &mut dialog.orientation,
+                            PrintOrientation::Landscape,
+                            "Landscape",
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Sides");
+                        egui::ComboBox::from_id_salt("foliokey-sides")
+                            .selected_text(match dialog.sides {
+                                PrintSides::OneSided => "One-sided",
+                                PrintSides::LongEdge => "Two-sided · long edge",
+                                PrintSides::ShortEdge => "Two-sided · short edge",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut dialog.sides,
+                                    PrintSides::OneSided,
+                                    "One-sided",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.sides,
+                                    PrintSides::LongEdge,
+                                    "Two-sided · long edge",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.sides,
+                                    PrintSides::ShortEdge,
+                                    "Two-sided · short edge",
+                                );
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Pages per sheet");
+                        egui::ComboBox::from_id_salt("foliokey-number-up")
+                            .selected_text(dialog.number_up.to_string())
+                            .show_ui(ui, |ui| {
+                                for count in [1, 2, 4, 6, 9] {
+                                    ui.selectable_value(
+                                        &mut dialog.number_up,
+                                        count,
+                                        count.to_string(),
+                                    );
+                                }
+                            });
+                    });
+                    ui.checkbox(&mut dialog.collate, "Collate copies");
+                });
+
+                ui.collapsing("Page handling", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Scaling");
+                        egui::ComboBox::from_id_salt("foliokey-scale")
+                            .selected_text(match dialog.scale {
+                                PrintScale::None => "None",
+                                PrintScale::Shrink => "Shrink to printable area",
+                                PrintScale::Fit => "Fit to printable area",
+                                PrintScale::Custom => "Custom",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut dialog.scale, PrintScale::None, "None");
+                                ui.selectable_value(
+                                    &mut dialog.scale,
+                                    PrintScale::Shrink,
+                                    "Shrink to printable area",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.scale,
+                                    PrintScale::Fit,
+                                    "Fit to printable area",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.scale,
+                                    PrintScale::Custom,
+                                    "Custom",
+                                );
+                            });
+                        ui.add_enabled(
+                            dialog.scale == PrintScale::Custom,
+                            egui::DragValue::new(&mut dialog.scale_percent)
+                                .range(10..=400)
+                                .suffix("%"),
+                        );
+                    });
+                    ui.checkbox(
+                        &mut dialog.auto_rotate,
+                        "Auto rotate and center (match page orientation)",
                     );
-                    ui.radio_value(&mut dialog.mode, PrintRangeMode::Range, "Range:");
-                    ui.add_enabled(
-                        dialog.mode == PrintRangeMode::Range,
-                        egui::TextEdit::singleline(&mut dialog.range).desired_width(150.0),
+                    ui.checkbox(
+                        &mut dialog.use_document_size,
+                        "Use document page size (custom CUPS media)",
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "CUPS handles these options; availability depends on the printer driver.",
+                        )
+                        .small()
+                        .weak(),
                     );
                 });
-                ui.label("Range example: 1-3,5");
 
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Copies");
                     ui.add(egui::DragValue::new(&mut dialog.copies).range(1..=99));
                 });
-
                 if let Some(error) = &dialog.error {
                     ui.colored_label(Color32::RED, error);
                 }

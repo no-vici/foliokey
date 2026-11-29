@@ -38,7 +38,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `<f9>` / `<f10>` | Fit width with / without white margins |
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `o` / `O` | Open file / recent documents |
-| `<C-p>` | Print dialog (printer, page range, copies) |
+| `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
@@ -59,7 +59,15 @@ The keymap is copied to `~/.config/foliokey/keys.config` and preferences to `~/.
 
 Document identity uses an MD5 checksum, matching Sioyek's scheme, so renaming a PDF keeps its marks and position. When a file is recompiled, foliokey refreshes that checksum in place so auto-reload preserves annotations too.
 
-Pressing `<C-p>` opens a small Print window: pick a CUPS printer from the dropdown, choose All / Current page / a page range such as `1-3,5`, set copies, then press Print. Foliokey sends the original PDF to `lp`, so vector quality is preserved.
+Pressing `<C-p>` opens a Print window modeled after xreader's GTK dialog:
+
+- Printer dropdown from CUPS, with the default printer preselected
+- Pages: All / Current / range (`1-3,5`), odd/even page set, reverse order
+- Layout: paper size (A3/A4/A5/B5/Letter/Legal), orientation, one-sided or two-sided (long/short edge), pages per sheet, collate
+- Page handling: none / shrink / fit / custom scale, auto-rotate and center, use document page size
+- Copies (1-99)
+
+Foliokey sends the original PDF to `lp` with the equivalent CUPS `-o` options, so vector quality is preserved. Which options take effect depends on the printer/PPD driver; unsupported options are ignored by CUPS.
 
 A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; rebuild it with `cd docs && context foliokey-tutorial.tex`.
 
