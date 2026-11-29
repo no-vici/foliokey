@@ -1,5 +1,7 @@
 # foliokey
 
+![foliokey logo](assets/foliokey.svg)
+
 A keyboard-first PDF reader that remembers where you were.
 
 `foliokey` is a small, clean-room PDF reader built with Rust, egui/eframe and MuPDF. It implements a deliberately narrow subset of the Sioyek workflow: vim-like navigation, recent-document switching, search, marks, bookmarks and highlights. No SyncTeX, no touch UI, no scripting, no embedded annotations.
@@ -70,6 +72,15 @@ Pressing `<C-p>` opens a Print window modeled after xreader's GTK dialog:
 Foliokey sends the original PDF to `lp` with the equivalent CUPS `-o` options, so vector quality is preserved. Which options take effect depends on the printer/PPD driver; unsupported options are ignored by CUPS.
 
 A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; rebuild it with `cd docs && context foliokey-tutorial.tex`.
+
+## Downloads
+
+The [first release](https://github.com/no-vici/foliokey/releases/tag/v0.1.0) ships binary tarballs built by GitHub Actions:
+
+- `foliokey-0.1.0-linux-x86_64.tar.gz`
+- `foliokey-0.1.0-macos-arm64.tar.gz`
+
+Each tarball contains the `foliokey` binary, default `keys.config`/`prefs.config`, this README, the tutorial PDF and the SVG icon. Put the binary on your `PATH` and copy the configs to `~/.config/foliokey/` if you want to customize them.
 
 ## Building on Manjaro / Arch
 

@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config cmake make \
+            libx11-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libgl1-mesa-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        id: package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          asset="foliokey-${version}-linux-x86_64.tar.gz"
+          staging="dist/foliokey"
+          mkdir -p "$staging"
+          cp target/release/foliokey "$staging/"
+          cp config/keys.config config/prefs.config "$staging/"
+          cp README.md docs/foliokey-tutorial.pdf assets/foliokey.svg "$staging/"
+          cp foliokey.desktop "$staging/"
+          tar -czf "$asset" -C dist foliokey
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foliokey-linux-x86_64
+          path: ${{ steps.package.outputs.asset }}
+
+  build-macos:
+    name: Build macOS tarball
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: brew install cmake pkg-config
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        id: package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          asset="foliokey-${version}-macos-arm64.tar.gz"
+          staging="dist/foliokey"
+          mkdir -p "$staging"
+          cp target/release/foliokey "$staging/"
+          cp config/keys.config config/prefs.config "$staging/"
+          cp README.md docs/foliokey-tutorial.pdf assets/foliokey.svg "$staging/"
+          tar -czf "$asset" -C dist foliokey
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foliokey-macos-arm64
+          path: ${{ steps.package.outputs.asset }}
+
+  release:
+    name: Publish release
+    needs: [build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: foliokey 0.1.0 — first release
+          body_path: RELEASE_NOTES.md
+          files: dist/*.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

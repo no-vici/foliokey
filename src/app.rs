@@ -923,7 +923,12 @@ impl FoliokeyApp {
     }
 
     fn open_config(&mut self, path: &Path) {
-        match std::process::Command::new("xdg-open").arg(path).spawn() {
+        #[cfg(target_os = "macos")]
+        let opener = "open";
+        #[cfg(not(target_os = "macos"))]
+        let opener = "xdg-open";
+
+        match std::process::Command::new(opener).arg(path).spawn() {
             Ok(_) => self.status = format!("opened {}", path.display()),
             Err(e) => self.status = format!("could not open {}: {e}", path.display()),
         }
