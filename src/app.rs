@@ -725,23 +725,15 @@ impl FoliokeyApp {
                 let rw = right_size.map_or(0.0, |(w, _)| w * self.zoom);
                 let rh = right_size.map_or(0.0, |(_, h)| h * self.zoom);
                 let row_h = lh.max(rh);
-                let (group_w, left_slot) = match (left, right) {
-                    (Some(_), Some(_)) => (lw + DUAL_PAGE_GAP + rw, 0.0),
-                    (Some(_), None) => (lw * 2.0 + DUAL_PAGE_GAP, 0.0),
-                    // A lone right-hand page keeps a blank slot of the same
-                    // width so the page stays on the expected side.
-                    (None, Some(_)) => (rw * 2.0 + DUAL_PAGE_GAP, rw + DUAL_PAGE_GAP),
-                    (None, None) => continue,
+                let Some((group_w, left_slot, right_slot)) =
+                    row_geometry(left.map(|_| lw), right.map(|_| rw))
+                else {
+                    continue;
                 };
                 if let Some(page) = left {
                     push_page(self, page, top, left_slot, group_w, row_h);
                 }
                 if let Some(page) = right {
-                    let right_slot = if left.is_some() {
-                        lw + DUAL_PAGE_GAP
-                    } else {
-                        0.0
-                    };
                     push_page(self, page, top, right_slot, group_w, row_h);
                 }
                 top += row_h + PAGE_GAP;
@@ -1020,24 +1012,19 @@ impl FoliokeyApp {
         self.clamp_scroll();
     }
 
-    /// Switch page layout while keeping the same spot on the current page in
-    /// view. Textures are zoom-only, so no re-render is needed.
+    /// Switch page layout while keeping the same page and vertical position.
+    /// The row is re-centred horizontally so the new arrangement is obvious;
+    /// textures are zoom-only, so no re-render is needed.
     fn set_page_layout(&mut self, layout: PageLayout) {
         if self.doc.is_none() {
             self.status = "no document open".to_string();
             return;
         }
-        let (page, x, y) = self.current_position();
+        let (page, _, y) = self.current_position();
         self.page_layout = layout;
         self.rebuild_layout();
         self.offset_y = self.page_top(page) + y * self.zoom;
-        let (w, _) = self
-            .page_scaled_sizes
-            .get(page)
-            .copied()
-            .unwrap_or((self.viewport.x, self.viewport.y));
-        let center_offset = self.page_center_offset(page);
-        self.offset_x = w / 2.0 - center_offset - x * self.zoom;
+        self.offset_x = 0.0;
         self.clamp_scroll();
         self.status = format!("view: {}", layout.label());
     }
@@ -3754,6 +3741,22 @@ fn digit_from_key(key: egui::Key) -> Option<usize> {
     })
 }
 
+/// Horizontal geometry for one dual-page row: total group width and the left
+/// inset of each page. A lone page keeps a blank slot of equal width so it
+/// stays on its expected side.
+fn row_geometry(left_w: Option<f32>, right_w: Option<f32>) -> Option<(f32, f32, f32)> {
+    match (left_w, right_w) {
+        (Some(lw), Some(rw)) => Some((lw + DUAL_PAGE_GAP + rw, 0.0, lw + DUAL_PAGE_GAP)),
+        (Some(lw), None) => Some((lw * 2.0 + DUAL_PAGE_GAP, 0.0, 0.0)),
+        (None, Some(rw)) => Some((
+            rw * 2.0 + DUAL_PAGE_GAP,
+            rw + DUAL_PAGE_GAP,
+            rw + DUAL_PAGE_GAP,
+        )),
+        (None, None) => None,
+    }
+}
+
 /// Rows of physical pages for a layout. `None` is a blank facing page.
 fn page_pairs(count: usize, layout: PageLayout) -> Vec<(Option<usize>, Option<usize>)> {
     match layout {
@@ -3827,6 +3830,24 @@ mod tests {
             page_pairs(2, PageLayout::Single),
             vec![(Some(0), None), (Some(1), None)]
         );
+    }
+
+    #[test]
+    fn row_geometry_keeps_a_lone_right_page_on_the_right() {
+        let gap = DUAL_PAGE_GAP;
+        assert_eq!(
+            row_geometry(Some(600.0), Some(600.0)),
+            Some((1200.0 + gap, 0.0, 600.0 + gap))
+        );
+        assert_eq!(
+            row_geometry(Some(600.0), None),
+            Some((1200.0 + gap, 0.0, 0.0))
+        );
+        assert_eq!(
+            row_geometry(None, Some(600.0)),
+            Some((1200.0 + gap, 600.0 + gap, 600.0 + gap))
+        );
+        assert_eq!(row_geometry(None, None), None);
     }
 
     #[test]
