@@ -318,7 +318,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=6,
-   ["realpage"]=2,
+   ["realpage"]=3,
    ["section"]=5,
   },
   ["titledata"]={
@@ -416,7 +416,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=13,
-   ["realpage"]=4,
+   ["realpage"]=5,
    ["section"]=12,
   },
   ["titledata"]={

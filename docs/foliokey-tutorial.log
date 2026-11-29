@@ -14,6 +14,14 @@ fonts           > 'fallback modern rm 11pt' is loaded
 structure       > sectioning > title @ level 2 : 0.0 -> Foliokey Tutorial
 graphics        > compactors > registered: preset : default | demo | merge | tikz | yes
 graphics        > compactors > using: preset : default
+metapost        > initializing instance 'metafun:1' using format 'metafun' and method 'double'
+metapost        > loading 'metafun' as '/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/metafun.mpxl' using method 'double'
+metapost        > initializing number mode 'double'
+metapost        > trace > This is MPLIB for LuaMetaTeX, version 3.15, running in double mode.
+metapost        > trace > 
+metapost        > trace > loading metafun for lmtx, including the plain 1.004 base definitions
+resolvers       > lua > loading file '/home/codegpt/.context/tex/texmf-context/tex/context/base/mkxl/mlib-thr.lmt' succeeded
+metapost        > trace > 
 structure       > sectioning > section @ level 3 : 0.0.1 -> Installation
 structure       > sectioning > section @ level 3 : 0.0.2 -> Basics
 pages           > flushing realpage 1, userpage 1, subpage 1
@@ -29,8 +37,8 @@ structure       > sectioning > section @ level 3 : 0.0.10 -> Highlights and Anno
 pages           > flushing realpage 3, userpage 3, subpage 3
 structure       > sectioning > section @ level 3 : 0.0.11 -> Configuration
 structure       > sectioning > section @ level 3 : 0.0.12 -> What Is Not Included
-structure       > sectioning > section @ level 3 : 0.0.13 -> Quick Reference
 pages           > flushing realpage 4, userpage 4, subpage 4
+structure       > sectioning > section @ level 3 : 0.0.13 -> Quick Reference
 pages           > flushing realpage 5, userpage 5, subpage 5
 close source    > level 1, order 2, name './foliokey-tutorial.tex'
 backend         > xmp > using file '/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml'
@@ -54,8 +62,34 @@ system          >   13: filename=latinmodernmathcompanion-regular.otf filetype=o
 system          >   14: filename=compactors-preset.lua filetype=lua foundname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkxl/compactors-preset.lua fullname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkxl/compactors-preset.lua usedmethod=database
 system          >   15: filename=../assets/foliokey.png foundname=../assets/foliokey.png fullname=/home/codegpt/antigravity/foliokey/assets/foliokey.png usedmethod=direct
 system          >   16: filename=lmmono10-regular filetype=otf format=otf foundname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmmono10-regular.otf fullname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmmono10-regular.otf usedmethod=database
-system          >   17: filename=lmroman10-bold filetype=otf format=otf foundname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmroman10-bold.otf fullname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmroman10-bold.otf usedmethod=database
-system          >   18: filename=lpdf-pdx.xml filetype=tex foundname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml fullname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml usedmethod=database
+system          >   17: filename=lmsans10-regular filetype=otf format=otf foundname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmsans10-regular.otf fullname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmsans10-regular.otf usedmethod=database
+system          >   18: filename=metafun.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/metafun.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/metafun.mpxl usedmethod=database
+system          >   19: filename=mp-base.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-base.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-base.mpxl usedmethod=database
+system          >   20: filename=mp-tool.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-tool.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-tool.mpxl usedmethod=database
+system          >   21: filename=mp-luas.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-luas.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-luas.mpxl usedmethod=database
+system          >   22: filename=mp-mlib.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-mlib.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-mlib.mpxl usedmethod=database
+system          >   23: filename=mp-math.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-math.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-math.mpxl usedmethod=database
+system          >   24: filename=mp-cont.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-cont.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-cont.mpxl usedmethod=database
+system          >   25: filename=mp-page.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-page.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-page.mpxl usedmethod=database
+system          >   26: filename=mp-butt.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-butt.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-butt.mpxl usedmethod=database
+system          >   27: filename=mp-shap.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-shap.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-shap.mpxl usedmethod=database
+system          >   28: filename=mp-grph.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-grph.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-grph.mpxl usedmethod=database
+system          >   29: filename=mp-grid.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-grid.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-grid.mpxl usedmethod=database
+system          >   30: filename=mp-form.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-form.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-form.mpxl usedmethod=database
+system          >   31: filename=mp-figs.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-figs.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-figs.mpxl usedmethod=database
+system          >   32: filename=mp-func.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-func.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-func.mpxl usedmethod=database
+system          >   33: filename=mp-node.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-node.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-node.mpxl usedmethod=database
+system          >   34: filename=mp-apos.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-apos.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-apos.mpxl usedmethod=database
+system          >   35: filename=mp-abck.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-abck.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-abck.mpxl usedmethod=database
+system          >   36: filename=mp-asnc.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-asnc.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-asnc.mpxl usedmethod=database
+system          >   37: filename=mp-blob.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-blob.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-blob.mpxl usedmethod=database
+system          >   38: filename=mp-lmtx.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-lmtx.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-lmtx.mpxl usedmethod=database
+system          >   39: filename=mp-text.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-text.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-text.mpxl usedmethod=database
+system          >   40: filename=mp-thrd.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-thrd.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-thrd.mpxl usedmethod=database
+system          >   41: filename=mlib-thr.lmt filetype=lua foundname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkxl/mlib-thr.lmt fullname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkxl/mlib-thr.lmt usedmethod=database
+system          >   42: filename=mp-stip.mpxl filetype=mp foundname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-stip.mpxl fullname=/home/codegpt/.context/tex/texmf-context/metapost/context/base/mpxl/mp-stip.mpxl usedmethod=database
+system          >   43: filename=lmroman10-bold filetype=otf format=otf foundname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmroman10-bold.otf fullname=/home/codegpt/.context/tex/texmf/fonts/data/gust/lm/lmroman10-bold.otf usedmethod=database
+system          >   44: filename=lpdf-pdx.xml filetype=tex foundname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml fullname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml usedmethod=database
 system          > stop used files
 system          > start commandline options
 system          >   currentrun="1"
@@ -81,82 +115,84 @@ system          >   min     150000   10000000     150000     150000   10000000  
 system          >   set     500000   10000000     250000     250000   50000000   10000000   10000000     100000       2000      10000     100000     500000     100000        250        250        250         10
 system          >   stp     100000    1000000     100000     100000    5000000    1000000    1000000      10000        250       1000      10000      10000        250        250         50         25         10
 system          > 
-system          >   mem     150000    1049348     150000              10000000    2000000    1000000      10000        500       1000      20000      10000        250        250         50         25         10
+system          >   mem     150000    1049639     150000              10000000    2000000    1000000      10000        500       1000      20000      10000        250        250         50         25         10
 system          >   itm         16          1         16                     9          8          1         32         32        116          4         16          8          8         28         72        116
-system          >   ext          0          0          0          0       1032          0          0          0          0          0          0          0    2590080         96          0          0          0
-system          >   all    2400000    1049348    2400000          1   90001032   16000000    1000000     320000      16000     116000      80000     160000    2592080       2096       1400       1800       1160
+system          >   ext          0          0          0          0       1032          0          0          0          0          0          0          0    2643096         96          0          0          0
+system          >   all    2400000    1049639    2400000          1   90001032   16000000    1000000     320000      16000     116000      80000     160000    2645096       2096       1400       1800       1160
 system          > 
 system          >   ini    2150727    1030769          0      53558          0     591054                                                                                       0                                 
-system          >   ptr      54313                  5340      54296                577550          0          0          0          0          0          0          9          0         28         11          0
-system          >   top      54314                495867     262146      63560     601753        438         39          5         12         42        282        250        250         50         25         10
+system          >   ptr      54337                  5347      54320                521398          0          0          0          0          0          0         10          0         28         11          0
+system          >   top      54338                495867     262146      84825     607179        487         39          6         15         42        374        250        250         50         25         10
 system          >   ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 system          > 
 system          >   current input type    : initial
 system          > 
-system          >   approximate memory    : 118291988 (112 MB)
+system          >   approximate memory    : 118366031 (112 MB)
 system          > 
 system          >   expansion depth       : min: 10000, max: 1000000, set: 10000, top: 9
 system          > 
 system          >   luabytecode registers : 1031
 system          >   luabytecode bytes     : 16512 (0 MB)
-system          >   luastate bytes now    : 49864103 (47 MB)
-system          >   luastate bytes max    : 57720579 (55 MB)
+system          >   luastate bytes now    : 57081664 (54 MB)
+system          >   luastate bytes max    : 57081664 (54 MB)
 system          > 
-system          >   file callbacks        : 226
-system          >   saved callbacks       : 891
-system          >   direct callbacks      : 5
-system          >   function callbacks    : 1985
-system          >   value callbacks       : 599
+system          >   file callbacks        : 285
+system          >   saved callbacks       : 1398
+system          >   direct callbacks      : 6
+system          >   function callbacks    : 3134
+system          >   value callbacks       : 470
 system          >   message callbacks     : 0
 system          >   bytecode callbacks    : 637
 system          > 
-system          >   mp instances          : 0
+system          >   mp instances          : 1
 system          >   mp estimated memory   : 0 (0 MB)
-system          >   mp file callbacks     : 0
+system          >   mp file callbacks     : 17152
 system          >   mp text callbacks     : 0
-system          >   mp script callbacks   : 0
-system          >   mp log callbacks      : 0
+system          >   mp script callbacks   : 1116
+system          >   mp log callbacks      : 1028
 system          > 
-system          >   total callbacks       : 4343
-system          >   mp total callbacks    : 0
+system          >   total callbacks       : 5930
+system          >   mp total callbacks    : 19296
 system          >   backend callbacks     : 0
 system          > 
 system          >   linebreak statistics  : context      calls     first    second     final  passonly   subpass
 system          > 
-system          >   linebreak statistics  : normal          96        96         0        16         0         0
-system          >   linebreak statistics  : vbox            15        15         0         0         0         0
+system          >   linebreak statistics  : normal          97        97         0        16         0         0
+system          >   linebreak statistics  : vbox           184       184         0         0         0         0
 system          > 
-system          >   linebreak statistics  :                111       111         0        16         0         0
+system          >   linebreak statistics  :                281       281         0        16         0         0
 system          > 
-system          >   hyphenation state     : checked         202
+system          >   hyphenation state     : checked         367
 system          >   hyphenation state     : exceptions        4
-system          >   hyphenation state     : hyphenated      346
-system          >   hyphenation state     : lists           202
-system          >   hyphenation state     : nothing         122
-system          >   hyphenation state     : words           550
+system          >   hyphenation state     : hyphenated      355
+system          >   hyphenation state     : lists           367
+system          >   hyphenation state     : nothing         280
+system          >   hyphenation state     : words           586
 system          > 
 mkxl run stats  > used config file: selfautoparent:/texmf/web2c/texmfcnf.lua
 mkxl run stats  > used cache path: /home/codegpt/.context/tex/texmf-cache/luametatex-cache/context/5fe67e0bfe781ce0dde776fb1556f32e
-mkxl run stats  > resource resolver: loadtime 0.003 seconds, 0 scans with scantime 0.000 seconds, 0 shared scans, 18 found files, scanned paths: <none>
-mkxl run stats  > stored bytecode data: 531 modules (0.135 sec), 106 tables (0.007 sec), 637 chunks (0.142 sec)
-mkxl run stats  > traced context lua functions: maxstack: 1909, freed: 0, unreachable: 1909
+mkxl run stats  > resource resolver: loadtime 0.003 seconds, 0 scans with scantime 0.000 seconds, 0 shared scans, 44 found files, scanned paths: <none>
+mkxl run stats  > stored bytecode data: 531 modules (0.147 sec), 106 tables (0.007 sec), 637 chunks (0.154 sec)
+mkxl run stats  > traced context lua functions: maxstack: 1913, freed: 2, unreachable: 1911
 mkxl run stats  > cleaned up reserved nodes: 80 nodes, 7 lists of 445
-mkxl run stats  > node memory usage: 24 attribute, 11 attributelist, 10 fontspec, 1 glue, 135 gluespec, 1 kern, 661 mathspec, 2 penalty, 55 specification, 2 temp
-mkxl run stats  > node list callback tasks: 17 unique task lists, 12 instances (re)created, 872 calls
+mkxl run stats  > node memory usage: 164 attribute, 81 attributelist, 11 fontspec, 1 glue, 135 gluespec, 1 kern, 661 mathspec, 2 penalty, 55 specification, 2 temp
+mkxl run stats  > node list callback tasks: 17 unique task lists, 12 instances (re)created, 1379 calls
+mkxl run stats  > driver time: 0.016 seconds 
 mkxl run stats  > used backend: pdf
 mkxl run stats  > randomizer: resumed with value 0.046324381308666673
-mkxl run stats  > jobdata time: 0.007 seconds saving, 0.000 seconds loading
-mkxl run stats  > callbacks: file: 226, saved: 891, direct: 5, function: 1985, value: 599, message: 0, bytecode: 637, late 0, total: 4343 (869 per page)
+mkxl run stats  > jobdata time: 0.001 seconds saving, 0.001 seconds loading
+mkxl run stats  > callbacks: file: 285, saved: 1398, direct: 6, function: 3134, value: 470, message: 0, bytecode: 637, late 0, total: 5930 (1186 per page)
 mkxl run stats  > loaded patterns: en::1, load time: 0.000
-mkxl run stats  > loaded fonts: 5 files: latinmodernmathcompanion-regular.otf, latinmodern-math.otf, lmmono10-regular.otf, lmroman10-bold.otf, lmroman10-regular.otf
-mkxl run stats  > font engine: otf 3.150, afm 1.541, tfm 1.000, 7 instances, 2 shared in backend, 2 common vectors, 0 common hashes, load time 0.069 seconds 
-mkxl run stats  > math tweaking time: 0.024 seconds, 6 math goodie tables
+mkxl run stats  > loaded fonts: 6 files: latinmodernmathcompanion-regular.otf, latinmodern-math.otf, lmmono10-regular.otf, lmroman10-bold.otf, lmroman10-regular.otf, lmsans10-regular.otf
+mkxl run stats  > font engine: otf 3.150, afm 1.541, tfm 1.000, 8 instances, 2 shared in backend, 2 common vectors, 0 common hashes, load time 0.071 seconds 
+mkxl run stats  > metapost: 0.053 seconds, loading: 0.024, execution: 0.026, n: 171, average: 0.001, instances: 1, luacalls: 19296 (file: 17152, text: 0, script: 1116, log: 1028), memory: 0.000 M
+mkxl run stats  > math tweaking time: 0.025 seconds, 6 math goodie tables
 mkxl run stats  > graphics processing time: 0.002 seconds including tex, 1 processed images, 1 unique asked, 1 bad names
-mkxl run stats  > font embedding time: 0.002 seconds, 3 fonts
-mkxl run stats  > result saved in file: foliokey-tutorial.pdf, compresslevel 1, objectcompresslevel 3, 17 streams, 1 uncompressed, 15 compressed, 1 not compressed, threshold 40
+mkxl run stats  > font embedding time: 0.003 seconds, 4 fonts
+mkxl run stats  > result saved in file: foliokey-tutorial.pdf, compresslevel 1, objectcompresslevel 3, 20 streams, 1 uncompressed, 18 compressed, 1 not compressed, threshold 40
 mkxl run stats  > positions: 4 collected, 0 deltas, 0 shared partials, 0 partial entries
 mkxl run stats  > used platform: linux-64, type: unix, binary subtree: texmf-linux-64
 mkxl run stats  > used engine: luametatex version: 2.11.09, functionality level: 20260727, format id: 731, memory mode: 1, compiler: gcc, cversion: 23
-mkxl run stats  > tex properties: 495867 eqtb slots used of 2097152, 54296 control sequences, 262144 hash slots, 5340 misses, approximate memory usage: 112 MB
-mkxl run stats  > lua properties: engine: lua 5.5, format 6, used memory: 50 MB, ctx: 47 MB, max: 55 MB, symbol mask: utf (τεχ)
-mkxl run stats  > runtime: 0.298 seconds, 5 processed pages, 5 shipped pages, 16.754 pages/second
+mkxl run stats  > tex properties: 495867 eqtb slots used of 2097152, 54320 control sequences, 262144 hash slots, 5347 misses, approximate memory usage: 112 MB
+mkxl run stats  > lua properties: engine: lua 5.5, format 6, used memory: 57 MB, ctx: 54 MB, max: 54 MB, symbol mask: utf (τεχ)
+mkxl run stats  > runtime: 0.449 seconds, 5 processed pages, 5 shipped pages, 11.124 pages/second

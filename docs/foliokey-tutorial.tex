@@ -4,6 +4,62 @@
 \setuphead[section][style=\bfa]
 \setupitemize[each][indentnext=no]
 
+\definecolor[key side][rgb=0.62,0.62,0.62]
+\defineoverlay[keycap][\useMPgraphic{keycap}]
+
+\startuseMPgraphic{keycap}
+  begingroup ;
+    w := OverlayWidth ;
+    h := OverlayHeight + OverlayDepth ;
+    d := 1.2pt ;
+
+    fill fullsquare xyscaled (w+2d,h+2d) shifted (-d,-d) withcolor white ;
+    draw fullsquare xyscaled (w+2d,h+2d) shifted (-d,-d) withcolor black ;
+
+    fill ((d,-d) -- (w+d,-d) -- (w,0) -- (0,0) -- cycle) withcolor \MPcolor{key side} ;
+    fill ((w,0) -- (w+d,d) -- (w+d,h+d) -- (w,h) -- cycle) withcolor \MPcolor{key side} ;
+
+    draw (0.4pt,h-1.6pt) -- (-0.8pt,h-0.4pt) withpen pencircle scaled 0.25pt ;
+    draw (2pt,h-0.2pt) -- (0.2pt,h+1.2pt) withpen pencircle scaled 0.25pt ;
+    draw (w-0.4pt,h-1.6pt) -- (w+0.8pt,h-0.4pt) withpen pencircle scaled 0.25pt ;
+    draw (w-2pt,h-0.2pt) -- (w-0.2pt,h+1.2pt) withpen pencircle scaled 0.25pt ;
+    draw (0.4pt,1.6pt) -- (-0.8pt,0.4pt) withpen pencircle scaled 0.25pt ;
+    draw (2pt,0.2pt) -- (0.2pt,-1.2pt) withpen pencircle scaled 0.25pt ;
+    draw (w-0.4pt,1.6pt) -- (w+0.8pt,0.4pt) withpen pencircle scaled 0.25pt ;
+    draw (w-2pt,0.2pt) -- (w-0.2pt,-1.2pt) withpen pencircle scaled 0.25pt ;
+  endgroup ;
+\stopuseMPgraphic
+
+\startluacode
+  local function onekey(label)
+    context.inframed({
+      background = "keycap", frame = "on", framecolor = "black",
+      rulethickness = "0.4pt", corner = "round", offset = "2pt", strut = "yes",
+    }, function()
+      context("\\ss\\tfx ") context(label)
+    end)
+  end
+
+  interfaces.definecommand("keystroke", {
+    arguments = { { "content", "string" } },
+    macro = onekey,
+  })
+
+  interfaces.definecommand("keycombo", {
+    arguments = { { "content", "string" } },
+    macro = function(spec)
+      local first = true
+      for part in string.gmatch(spec, "[^+]+") do
+        if part ~= "" then
+          if not first then context("+") end
+          onekey(part)
+          first = false
+        end
+      end
+    end,
+  })
+\stopluacode
+
 \starttext
 
 \startalignment[middle]
@@ -24,6 +80,9 @@ checksum, so renaming a PDF keeps its position and annotations. If the file is
 recompiled, Foliokey reloads it automatically and keeps your place. You can also
 launch it with a file directly: \type{foliokey path/to/file.pdf}.
 
+Keycaps follow the Sioyek tutorial: \keystroke{o} means one key press, while
+\keycombo{Ctrl+d} means hold \keystroke{Ctrl} and press \keystroke{d}.
+
 \section{Installation}
 
 On Manjaro/Arch, build the local package with \type{./scripts/make-source-tarball.sh}
@@ -36,31 +95,31 @@ are seeded to \type{~/.config/foliokey/} on first run.
 \section{Basics}
 
 \startitemize
-  \item Press \type{o} to open a PDF, or \type{O} for previously opened documents.
-  \item Use the arrow keys to pan. \type{j} and \type{k} scroll in small steps; hold them for continuous scrolling.
+  \item Press \keystroke{o} to open a PDF, or \keystroke{O} for previously opened documents.
+  \item Use the arrow keys to pan. \keystroke{j} and \keystroke{k} scroll in small steps; hold them for continuous scrolling.
   \item On a trackpad, swipe down to advance through the document; a physical mouse wheel keeps the usual direction.
   \item The thin bar at the right edge shows progress and brightens while you scroll. Drag it to jump anywhere in the document; orange ticks mark bookmarks and blue ticks mark highlights.
-  \item \type{<space>} and \type{<S-space>} move one screen down and up; \type{<C-d>} and \type{<C-u>} move half a screen. \type{<pagedown>} and \type{<pageup>} move to the next and previous page. \type{<C-pagedown>} and \type{<C-pageup>} do the same.
-  \item Press \type{-} to zoom out and \type{+} or \type{Shift+=} to zoom in. Plain \type{=} and \type{Ctrl+wheel} also work.
-  \item \type{<f11>} toggles fullscreen. \type{<f8>} toggles a gentle dark mode: paper becomes charcoal and text becomes warm light gray, while embedded images keep their original pixels.
-  \item \type{<f9>} fits the page to the window width including white margins; \type{<f10>} fits while ignoring those margins.
-  \item Enter \type{gg} to go to the first page. For a specific page use \type{[NUM]gg}, for example \type{31gg} jumps to page 31. \type{<home>} opens a page prompt that also accepts PDF page labels, for example \type{iv}. The status bar shows the label followed by the physical page number when they differ.
-  \item \type{G} or \type{<end>} goes to the last page.
-  \item Press \type{t} to open the table of contents, if the PDF has one.
-  \item \type{<backspace>}, \type{<C-left>} and \type{<C-right>} move backward and forward in jump history.
-  \item \type{q} or \type{<C-q>} quits.
+  \item \keystroke{Space} and \keycombo{Shift+Space} move one screen down and up; \keycombo{Ctrl+d} and \keycombo{Ctrl+u} move half a screen. \keystroke{PageDown} and \keystroke{PageUp} move to the next and previous page. \keycombo{Ctrl+PageDown} and \keycombo{Ctrl+PageUp} do the same.
+  \item Press \keystroke{-} to zoom out and \keystroke{+} or \keycombo{Shift+=} to zoom in. Plain \keystroke{=} and \keycombo{Ctrl+wheel} also work.
+  \item \keystroke{F11} toggles fullscreen. \keystroke{F8} toggles a gentle dark mode: paper becomes charcoal and text becomes warm light gray, while embedded images keep their original pixels.
+  \item \keystroke{F9} fits the page to the window width including white margins; \keystroke{F10} fits while ignoring those margins.
+  \item Enter \keystroke{gg} to go to the first page. For a specific page, prefix \keystroke{gg} with a count such as \type{31}: \keystroke{31gg} jumps to page 31. \keystroke{Home} opens a page prompt that also accepts PDF page labels, for example \type{iv}. The status bar shows the label followed by the physical page number when they differ.
+  \item \keystroke{G} or \keystroke{End} goes to the last page.
+  \item Press \keystroke{t} to open the table of contents, if the PDF has one.
+  \item \keystroke{Backspace}, \keycombo{Ctrl+left} and \keycombo{Ctrl+right} move backward and forward in jump history.
+  \item \keystroke{q} or \keycombo{Ctrl+q} quits.
 \stopitemize
 
-Most commands accept a numerical prefix. For example \type{10j} scrolls ten steps and
-\type{10n} jumps ten search results ahead.
+Most commands accept a numerical prefix. For example \keystroke{10j} scrolls ten steps and
+\keystroke{10n} jumps ten search results ahead.
 
 \section{Page Layout}
 
 \startitemize
-  \item Press \type{<S-v>} to cycle through single page, dual page with odd pages on the left, and dual page with even pages on the left.
-  \item The explicit keys are \type{vs} (single), \type{ve} (even page left, book style) and \type{vo} (odd page left, presentation style). The same commands are available from the \type{:} palette.
-  \item A lone cover page keeps its side: with \type{ve}, page 1 appears on the right and page 2 on the left of the next row.
-  \item \type{<f9>} and \type{<f10>} fit the whole row, not just one page, in dual-page modes.
+  \item Press \keycombo{Shift+v} to cycle through single page, dual page with odd pages on the left, and dual page with even pages on the left.
+  \item The explicit keys are \keystroke{vs} (single), \keystroke{ve} (even page left, book style) and \keystroke{vo} (odd page left, presentation style). The same commands are available from the \keystroke{:} palette.
+  \item A lone cover page keeps its side: with \keystroke{ve}, page 1 appears on the right and page 2 on the left of the next row.
+  \item \keystroke{F9} and \keystroke{F10} fit the whole row, not just one page, in dual-page modes.
 \stopitemize
 
 \section{Page Labels and Links}
@@ -69,12 +128,12 @@ Most commands accept a numerical prefix. For example \type{10j} scrolls ten step
   \item Papers often number front matter with roman numerals. Foliokey reads the PDF's page label tree.
     The resolved label appears in the status bar, bookmark list, highlight list and table of contents.
   \item At the page prompt, type either a physical number or a label such as \type{iv} or \type{A-1}.
-  \item Hold \type{Ctrl} (or \type{Cmd} on macOS) and click an internal PDF link to follow it. The mouse cursor changes over a link. External web links are reported in the status bar but are not opened.
+  \item Hold \keystroke{Ctrl} (or \keystroke{Cmd} on macOS) and click an internal PDF link to follow it. The mouse cursor changes over a link. External web links are reported in the status bar but are not opened.
 \stopitemize
 
 \section{Command Palette}
 
-Press \type{:} to open a searchable list of every Foliokey command. The description
+Press \keystroke{:} to open a searchable list of every Foliokey command. The description
 of each command shows its bound keys, so the palette is also a quick way to discover
 what is available. Commands with no default key, such as \type{open_keys_config}, can
 still be run from the palette.
@@ -82,15 +141,15 @@ still be run from the palette.
 \section{Search}
 
 \startitemize
-  \item Press \type{/} or \type{<C-f>} to search.
-  \item \type{n} and \type{N} move to the next and previous match.
-  \item Counts work here too: \type{10n} jumps to the tenth next occurrence.
+  \item Press \keystroke{/} or \keycombo{Ctrl+f} to search.
+  \item \keystroke{n} and \keystroke{N} move to the next and previous match.
+  \item Counts work here too: \keystroke{10n} jumps to the tenth next occurrence.
 \stopitemize
 
 \section{Printing}
 
 \startitemize
-  \item Press \type{<C-p>} to open the Print window. Choose a printer from the dropdown; the system default is preselected when available.
+  \item Press \keycombo{Ctrl+p} to open the Print window. Choose a printer from the dropdown; the system default is preselected when available.
   \item Select All pages, the current page, or enter a range such as \type{1-3,5}. You can also print odd/even pages, reverse the order, and set 1--99 copies.
   \item Choose paper size (A3/A4/A5/B5/Letter/Legal), orientation, one-sided or two-sided printing (long or short edge), pages per sheet, and collation.
   \item Page handling offers none, shrink to printable area, fit to printable area, a custom scale, auto-rotate and center, and using the document page size.
@@ -100,30 +159,30 @@ still be run from the palette.
 \section{Marks}
 
 \startitemize
-  \item Press \type{m}, then a symbol, to set a mark. For example \type{mu} creates a mark named \type{u}.
-  \item Press \type{`}, then the symbol, to jump back: \type{`u}. The backtick is different from the single quote.
+  \item Press \keystroke{m}, then a symbol, to set a mark. For example \keystroke{mu} creates a mark named \type{u}.
+  \item Press \keystroke{`}, then the symbol, to jump back: \keystroke{`u}. The backtick is different from the single quote.
   \item Marks are persistent. Lower-case marks are local to a document; upper-case marks are global across documents.
 \stopitemize
 
 \section{Bookmarks}
 
 \startitemize
-  \item Press \type{b} to bookmark the current location. If text is selected, the selection becomes the bookmark label.
-  \item \type{gb} lists bookmarks in the current document.
-  \item \type{gB} lists bookmarks across all documents.
-  \item After jumping to a bookmark, \type{db} deletes the closest bookmark.
+  \item Press \keystroke{b} to bookmark the current location. If text is selected, the selection becomes the bookmark label.
+  \item \keystroke{gb} lists bookmarks in the current document.
+  \item \keystroke{gB} lists bookmarks across all documents.
+  \item After jumping to a bookmark, \keystroke{db} deletes the closest bookmark.
 \stopitemize
 
 \section{Highlights and Annotations}
 
 \startitemize
-  \item Drag across text to select characters; the highlight follows the glyphs instead of drawing a rough rectangle. Keep dragging near the top or bottom edge to scroll and extend the selection onto later pages. Press \type{y} to copy the selection to the clipboard.
-  \item Double-click selects one word; triple-click selects the whole line. \type{Shift+click} extends the current selection, including across page boundaries.
-  \item Press \type{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. A selection spanning pages creates one highlight row per page, but a single \type{u} undoes the whole group. \type{h <enter>} still opens the old prompt.
-  \item \type{gh} lists highlights in the current document; \type{gH} lists highlights across all documents.
-  \item Select a highlight in the list or click it on the page, then press \type{dh} to delete it.
-  \item Press \type{u} or \type{<C-z>} to undo the last bookmark or highlight change; \type{<C-r>} or \type{<C-y>} redoes it. Undo history is scoped to the document you were reading.
-  \item Run \type{export_annotations_json} or \type{export_annotations_markdown} from the \type{:} palette to back up the current document's bookmarks, highlights and marks.
+  \item Drag across text to select characters; the highlight follows the glyphs instead of drawing a rough rectangle. Keep dragging near the top or bottom edge to scroll and extend the selection onto later pages. Press \keystroke{y} to copy the selection to the clipboard.
+  \item Double-click selects one word; triple-click selects the whole line. \keycombo{Shift+click} extends the current selection, including across page boundaries.
+  \item Press \keystroke{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. A selection spanning pages creates one highlight row per page, but a single \keystroke{u} undoes the whole group. \keystroke{h} then \keystroke{Enter} still opens the old prompt.
+  \item \keystroke{gh} lists highlights in the current document; \keystroke{gH} lists highlights across all documents.
+  \item Select a highlight in the list or click it on the page, then press \keystroke{dh} to delete it.
+  \item Press \keystroke{u} or \keycombo{Ctrl+z} to undo the last bookmark or highlight change; \keycombo{Ctrl+r} or \keycombo{Ctrl+y} redoes it. Undo history is scoped to the document you were reading.
+  \item Run \type{export_annotations_json} or \type{export_annotations_markdown} from the \keystroke{:} palette to back up the current document's bookmarks, highlights and marks.
 \stopitemize
 
 \section{Configuration}
@@ -143,43 +202,43 @@ existing key configuration without removing your custom choices.
 \section{What Is Not Included}
 
 This project deliberately focuses on reading papers and does not implement every
-Sioyek feature. Portals, the helper window, visual marks and \type{<f7>} visual scroll
+Sioyek feature. Portals, the helper window, visual marks and \keystroke{F7} visual scroll
 mode, smart-jump middle-click behavior, SyncTeX, scripting and extensions are out of
-scope. \type{j} and \type{k} are intentionally used for vim-like scrolling instead of
+scope. \keystroke{j} and \keystroke{k} are intentionally used for vim-like scrolling instead of
 moving a visual mark.
 
 \section{Quick Reference}
 
 \starttable[|l|l|]
   \NC \bf Key \NC \bf Action \NC\AR
-  \NC \type{o} / \type{O} \NC Open PDF / recent documents \NC\AR
-  \NC \type{gg} / \type{G} / \type{<end>} \NC First / last page \NC\AR
-  \NC \type{[NUM]gg} \NC Jump to page number \NC\AR
-  \NC \type{<home>} \NC Jump to page number or PDF label \NC\AR
-  \NC \type{j} / \type{k} \NC Small scroll down / up \NC\AR
-  \NC \type{<space>} / \type{<S-space>} \NC Screen down / up \NC\AR
-  \NC \type{<C-d>} / \type{<C-u>} \NC Half page down / up \NC\AR
-  \NC \type{<pagedown>} / \type{<pageup>} \NC Next / previous page \NC\AR
-  \NC \type{<backspace>} / \type{<C-left>} / \type{<C-right>} \NC History back / forward \NC\AR
-  \NC \type{t} \NC Table of contents \NC\AR
-  \NC \type{/} / \type{<C-f>} \NC Search \NC\AR
-  \NC \type{<C-p>} \NC Print dialog \NC\AR
-  \NC \type{n} / \type{N} \NC Next / previous result \NC\AR
-  \NC \type{m} / \type{`} \NC Set / jump to mark \NC\AR
-  \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR
-  \NC double / triple / \type{Shift+click} \NC Select word / line / extend across pages \NC\AR
+  \NC \keystroke{o} / \keystroke{O} \NC Open PDF / recent documents \NC\AR
+  \NC \keystroke{gg} / \keystroke{G} / \keystroke{End} \NC First / last page \NC\AR
+  \NC \type{[NUM]}\keystroke{gg} \NC Jump to page number \NC\AR
+  \NC \keystroke{Home} \NC Jump to page number or PDF label \NC\AR
+  \NC \keystroke{j} / \keystroke{k} \NC Small scroll down / up \NC\AR
+  \NC \keystroke{Space} / \keycombo{Shift+Space} \NC Screen down / up \NC\AR
+  \NC \keycombo{Ctrl+d} / \keycombo{Ctrl+u} \NC Half page down / up \NC\AR
+  \NC \keystroke{PageDown} / \keystroke{PageUp} \NC Next / previous page \NC\AR
+  \NC \keystroke{Backspace} / \keycombo{Ctrl+left} / \keycombo{Ctrl+right} \NC History back / forward \NC\AR
+  \NC \keystroke{t} \NC Table of contents \NC\AR
+  \NC \keystroke{/} / \keycombo{Ctrl+f} \NC Search \NC\AR
+  \NC \keycombo{Ctrl+p} \NC Print dialog \NC\AR
+  \NC \keystroke{n} / \keystroke{N} \NC Next / previous result \NC\AR
+  \NC \keystroke{m} / \keystroke{`} \NC Set / jump to mark \NC\AR
+  \NC \keystroke{b} / \keystroke{gb} / \keystroke{gB} / \keystroke{db} \NC Bookmarks \NC\AR
+  \NC double / triple / \keycombo{Shift+click} \NC Select word / line / extend across pages \NC\AR
   \NC drag right-edge bar \NC Jump to document position \NC\AR
-  \NC \type{Ctrl+click} \NC Follow internal PDF link \NC\AR
-  \NC \type{<S-v>} / \type{vs} / \type{ve} / \type{vo} \NC Cycle / single / even-left / odd-left layout \NC\AR
-  \NC \type{h<a-z>} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR
-  \NC \type{y} \NC Copy selected text \NC\AR
-  \NC \type{u} / \type{<C-z>} \NC Undo annotation change \NC\AR
-  \NC \type{<C-r>} / \type{<C-y>} \NC Redo annotation change \NC\AR
-  \NC \type{+}, \type{=}, \type{-} \NC Zoom in / out \NC\AR
-  \NC \type{<f8>} / \type{<f9>} / \type{<f10>} / \type{<f11>} \NC Dark mode / fit / fit no margins / fullscreen \NC\AR
-  \NC \type{:} \NC Command palette \NC\AR
-  \NC \type{?} \NC Help \NC\AR
-  \NC \type{q} / \type{<C-q>} \NC Quit \NC\AR
+  \NC \keycombo{Ctrl+click} \NC Follow internal PDF link \NC\AR
+  \NC \keycombo{Shift+v} / \keystroke{vs} / \keystroke{ve} / \keystroke{vo} \NC Cycle / single / even-left / odd-left layout \NC\AR
+  \NC \keystroke{h} + \type{a--z} / \keystroke{gh} / \keystroke{gH} / \keystroke{dh} \NC Highlights \NC\AR
+  \NC \keystroke{y} \NC Copy selected text \NC\AR
+  \NC \keystroke{u} / \keycombo{Ctrl+z} \NC Undo annotation change \NC\AR
+  \NC \keycombo{Ctrl+r} / \keycombo{Ctrl+y} \NC Redo annotation change \NC\AR
+  \NC \keystroke{+}, \keystroke{=}, \keystroke{-} \NC Zoom in / out \NC\AR
+  \NC \keystroke{F8} / \keystroke{F9} / \keystroke{F10} / \keystroke{F11} \NC Dark mode / fit / fit no margins / fullscreen \NC\AR
+  \NC \keystroke{:} \NC Command palette \NC\AR
+  \NC \keystroke{?} \NC Help \NC\AR
+  \NC \keystroke{q} / \keycombo{Ctrl+q} \NC Quit \NC\AR
 \stoptable
 
 \stoptext
