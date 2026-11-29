@@ -10,16 +10,16 @@ A keyboard-first PDF reader that remembers where you were.
 
 ## Features
 
-- Continuous vertical document view with smooth wheel scrolling
+- Continuous vertical document view with smooth wheel scrolling and a thin right-edge progress bar (drag to jump; bookmark/highlight ticks)
 - Page layouts: single page, dual page with even pages on left (book) or odd pages on left (presentation)
 - Vim-style key chords and count prefixes (`gg`, `G`, `n`, `N`, `150gg`, ...)
 - `o` opens a PDF; `O` opens a fuzzy recent-document picker
 - Search (`/`, `n`, `N`) with per-result highlights
 - Marks (`m` + letter, `` ` `` + letter; uppercase marks are global across documents)
 - Bookmarks (`b`, `gb`, `db`)
-- Character-accurate text selection that highlights glyphs instead of drawing a rough rectangle
-- Press `h` + a letter (`a`–`z`) to label the selection as a highlight, or `y` to yank it
-- Double-click selects a word, triple-click a line, and Shift+click extends the selection
+- Character-accurate text selection that highlights glyphs instead of drawing a rough rectangle; drags can cross page boundaries
+- Press `h` + a letter (`a`–`z`) to label the selection as a highlight, or `y` to yank it; a cross-page highlight becomes one undoable annotation group
+- Double-click selects a word, triple-click a line, and Shift+click extends the selection across pages
 - Ctrl/Cmd+click follows internal PDF links; PDF page labels (e.g. roman front matter) work in the status bar and page prompt
 - Undo/redo annotation changes (`u` / `<C-z>`, `<C-r>` / `<C-y>`) and export annotations as JSON or Markdown from the palette
 - Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
@@ -28,7 +28,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Page rendering on a background thread with a cached layout for large documents
 - Auto-reload when the open PDF is rewritten (e.g. after a ConTeXt/LaTeX build)
 - Bundled SVG/PNG icon used for the window, `.desktop` launcher and system menus
-- Per-document position, zoom and page layout restored on startup; dark mode persists in `prefs.config`
+- Per-document position, zoom and page layout restored on startup; gentle dark mode remaps paper/text tones while preserving embedded images (including grayscale scans), and persists in `prefs.config`
 - Keymap is plain text; highlight color palette lives in `src/app.rs` (`color_for_kind`)
 
 ## Default keys
@@ -54,7 +54,8 @@ A keyboard-first PDF reader that remembers where you were.
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
-| drag / double-click / triple-click / Shift+click | Select text / word / line / extend |
+| drag / double-click / triple-click / Shift+click | Select text / word / line / extend (across pages) |
+| drag right-edge progress bar | Jump to a document position |
 | Ctrl/Cmd+click | Follow an internal PDF link |
 | `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |

@@ -39,9 +39,10 @@ are seeded to \type{~/.config/foliokey/} on first run.
   \item Press \type{o} to open a PDF, or \type{O} for previously opened documents.
   \item Use the arrow keys to pan. \type{j} and \type{k} scroll in small steps; hold them for continuous scrolling.
   \item On a trackpad, swipe down to advance through the document; a physical mouse wheel keeps the usual direction.
+  \item The thin bar at the right edge shows progress and brightens while you scroll. Drag it to jump anywhere in the document; orange ticks mark bookmarks and blue ticks mark highlights.
   \item \type{<space>} and \type{<S-space>} move one screen down and up; \type{<C-d>} and \type{<C-u>} move half a screen. \type{<pagedown>} and \type{<pageup>} move to the next and previous page. \type{<C-pagedown>} and \type{<C-pageup>} do the same.
   \item Press \type{-} to zoom out and \type{+} or \type{Shift+=} to zoom in. Plain \type{=} and \type{Ctrl+wheel} also work.
-  \item \type{<f11>} toggles fullscreen. \type{<f8>} toggles dark mode.
+  \item \type{<f11>} toggles fullscreen. \type{<f8>} toggles a gentle dark mode: paper becomes charcoal and text becomes warm light gray, while embedded images keep their original pixels.
   \item \type{<f9>} fits the page to the window width including white margins; \type{<f10>} fits while ignoring those margins.
   \item Enter \type{gg} to go to the first page. For a specific page use \type{[NUM]gg}, for example \type{31gg} jumps to page 31. \type{<home>} opens a page prompt that also accepts PDF page labels, for example \type{iv}. The status bar shows the label followed by the physical page number when they differ.
   \item \type{G} or \type{<end>} goes to the last page.
@@ -65,7 +66,8 @@ Most commands accept a numerical prefix. For example \type{10j} scrolls ten step
 \section{Page Labels and Links}
 
 \startitemize
-  \item Papers often number front matter with roman numerals. Foliokey reads the PDF's \type{/PageLabels} tree and shows that label in the status bar, bookmark list, highlight list and table of contents.
+  \item Papers often number front matter with roman numerals. Foliokey reads the PDF's page label tree.
+    The resolved label appears in the status bar, bookmark list, highlight list and table of contents.
   \item At the page prompt, type either a physical number or a label such as \type{iv} or \type{A-1}.
   \item Hold \type{Ctrl} (or \type{Cmd} on macOS) and click an internal PDF link to follow it. The mouse cursor changes over a link. External web links are reported in the status bar but are not opened.
 \stopitemize
@@ -115,9 +117,9 @@ still be run from the palette.
 \section{Highlights and Annotations}
 
 \startitemize
-  \item Drag across text to select characters; the highlight follows the glyphs instead of drawing a rough rectangle. Press \type{y} to copy the selection to the clipboard.
-  \item Double-click selects one word; triple-click selects the whole line. \type{Shift+click} extends the current selection.
-  \item Press \type{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. \type{h <enter>} still opens the old prompt.
+  \item Drag across text to select characters; the highlight follows the glyphs instead of drawing a rough rectangle. Keep dragging near the top or bottom edge to scroll and extend the selection onto later pages. Press \type{y} to copy the selection to the clipboard.
+  \item Double-click selects one word; triple-click selects the whole line. \type{Shift+click} extends the current selection, including across page boundaries.
+  \item Press \type{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. A selection spanning pages creates one highlight row per page, but a single \type{u} undoes the whole group. \type{h <enter>} still opens the old prompt.
   \item \type{gh} lists highlights in the current document; \type{gH} lists highlights across all documents.
   \item Select a highlight in the list or click it on the page, then press \type{dh} to delete it.
   \item Press \type{u} or \type{<C-z>} to undo the last bookmark or highlight change; \type{<C-r>} or \type{<C-y>} redoes it. Undo history is scoped to the document you were reading.
@@ -165,7 +167,8 @@ moving a visual mark.
   \NC \type{n} / \type{N} \NC Next / previous result \NC\AR
   \NC \type{m} / \type{`} \NC Set / jump to mark \NC\AR
   \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR
-  \NC double / triple / \type{Shift+click} \NC Select word / line / extend \NC\AR
+  \NC double / triple / \type{Shift+click} \NC Select word / line / extend across pages \NC\AR
+  \NC drag right-edge bar \NC Jump to document position \NC\AR
   \NC \type{Ctrl+click} \NC Follow internal PDF link \NC\AR
   \NC \type{<S-v>} / \type{vs} / \type{ve} / \type{vo} \NC Cycle / single / even-left / odd-left layout \NC\AR
   \NC \type{h<a-z>} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR

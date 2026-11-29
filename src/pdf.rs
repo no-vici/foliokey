@@ -278,6 +278,27 @@ impl PdfDocument {
         out
     }
 
+    /// Bounding boxes of embedded image blocks, in page-local PDF points.
+    /// Dark mode skips these regions so photographs and figures — including
+    /// grayscale scans — keep their original appearance.
+    pub fn image_regions(&self, page: usize) -> Vec<RectPoints> {
+        let Ok(mupdf_page) = self.inner.load_page(page as i32) else {
+            return Vec::new();
+        };
+        let Ok(text) = mupdf_page.to_text_page(TextPageFlags::ACCURATE_BBOXES) else {
+            return Vec::new();
+        };
+        text.blocks()
+            .filter(|block| block.r#type() == TextBlockType::Image)
+            .map(|block| RectPoints {
+                x0: block.bounds().x0,
+                y0: block.bounds().y0,
+                x1: block.bounds().x1,
+                y1: block.bounds().y1,
+            })
+            .collect()
+    }
+
     pub fn words(&self, page: usize) -> Result<Vec<Word>> {
         let page = self.inner.load_page(page as i32)?;
         let opts = TextExtractOptions::default();
@@ -336,11 +357,106 @@ impl PdfDocument {
     }
 }
 
+/// Warm dark background/foreground used by the night reading theme. Neutral
+/// page pixels are remapped onto this ramp instead of being harshly inverted
+/// to pure black and white.
+const DARK_BG: (u8, u8, u8) = (30, 30, 36);
+const DARK_FG: (u8, u8, u8) = (212, 212, 216);
+/// Pixels at least this saturated are treated as artwork and left untouched.
+const COLOR_SATURATION_THRESHOLD: f32 = 0.18;
+
+fn dark_pixel(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let max = r.max(g).max(b) as f32;
+    let min = r.min(g).min(b) as f32;
+    let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
+    if saturation >= COLOR_SATURATION_THRESHOLD {
+        // Keep charts, photos and coloured diagrams in their original colours.
+        return (r, g, b);
+    }
+    let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    let t = 1.0 - (luma / 255.0).clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| -> u8 {
+        (a as f32 + (b as f32 - a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (
+        mix(DARK_BG.0, DARK_FG.0),
+        mix(DARK_BG.1, DARK_FG.1),
+        mix(DARK_BG.2, DARK_FG.2),
+    )
+}
+
+/// Convert a rendered RGBA page to a gentle night theme in place. Paper and
+/// monochrome text are remapped onto the warm dark ramp; embedded image blocks
+/// are skipped entirely, and saturated pixels elsewhere are left as artwork.
+pub fn apply_dark_mode(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    zoom: f32,
+    image_regions: &[RectPoints],
+) {
+    let regions: Vec<(usize, usize, usize, usize)> = image_regions
+        .iter()
+        .filter_map(|r| {
+            let x0 = ((r.x0 * zoom).floor().max(0.0) as usize).min(w);
+            let y0 = ((r.y0 * zoom).floor().max(0.0) as usize).min(h);
+            let x1 = ((r.x1 * zoom).ceil() as usize).min(w).max(x0);
+            let y1 = ((r.y1 * zoom).ceil() as usize).min(h).max(y0);
+            (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+        })
+        .collect();
+
+    for y in 0..h {
+        for x in 0..w {
+            if regions
+                .iter()
+                .any(|(x0, y0, x1, y1)| x >= *x0 && x < *x1 && y >= *y0 && y < *y1)
+            {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            if i + 2 >= rgba.len() {
+                continue;
+            }
+            let (r, g, b) = dark_pixel(rgba[i], rgba[i + 1], rgba[i + 2]);
+            rgba[i] = r;
+            rgba[i + 1] = g;
+            rgba[i + 2] = b;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mupdf::pdf::{PageLabelRule, PageLabelStyle};
     use mupdf::Size;
+
+    #[test]
+    fn dark_mode_remaps_paper_but_preserves_colours() {
+        assert_eq!(dark_pixel(255, 255, 255), DARK_BG);
+        assert_eq!(dark_pixel(0, 0, 0), DARK_FG);
+        assert_eq!(dark_pixel(220, 20, 20), (220, 20, 20));
+
+        let mut rgba = [
+            255, 255, 255, 255, // left pixel, inside an image block
+            0, 0, 0, 255, // right pixel, ordinary text
+            255, 255, 255, 255, // next row, ordinary paper
+            0, 0, 0, 255,
+        ];
+        let image = RectPoints {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 1.0,
+            y1: 1.0,
+        };
+        apply_dark_mode(&mut rgba, 2, 2, 1.0, &[image]);
+        assert_eq!((rgba[0], rgba[1], rgba[2]), (255, 255, 255));
+        assert_eq!((rgba[4], rgba[5], rgba[6]), DARK_FG);
+        assert_eq!((rgba[8], rgba[9], rgba[10]), DARK_BG);
+    }
 
     #[test]
     fn reads_and_resolves_page_labels() {

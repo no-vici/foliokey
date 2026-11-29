@@ -1,6 +1,6 @@
-system          >
+system          > 
 system          > ConTeXt  ver: 2026.07.29 11:46 LMTX  fmt: 2026.8.6  int: english/english
-system          >
+system          > 
 system          > 'cont-new.mkxl' loaded
 open source     > level 1, order 1, name '/home/codegpt/.context/tex/texmf-context/tex/context/base/mkxl/cont-new.mkxl'
 system          > beware: some patches loaded from cont-new.mkxl
@@ -19,11 +19,10 @@ structure       > sectioning > section @ level 3 : 0.0.2 -> Basics
 pages           > flushing realpage 1, userpage 1, subpage 1
 structure       > sectioning > section @ level 3 : 0.0.3 -> Page Layout
 structure       > sectioning > section @ level 3 : 0.0.4 -> Page Labels and Links
-pack quality    > overfull hbox at line 68 - 69 in file './foliokey-tutorial.tex':  [[[[•]]]]Papers often number front matter with roman numerals. Foliokey reads the PDF’s /PageLabels (13.41884pt)
 structure       > sectioning > section @ level 3 : 0.0.5 -> Command Palette
 structure       > sectioning > section @ level 3 : 0.0.6 -> Search
-structure       > sectioning > section @ level 3 : 0.0.7 -> Printing
 pages           > flushing realpage 2, userpage 2, subpage 2
+structure       > sectioning > section @ level 3 : 0.0.7 -> Printing
 structure       > sectioning > section @ level 3 : 0.0.8 -> Marks
 structure       > sectioning > section @ level 3 : 0.0.9 -> Bookmarks
 structure       > sectioning > section @ level 3 : 0.0.10 -> Highlights and Annotations
@@ -59,10 +58,10 @@ system          >   17: filename=lmroman10-bold filetype=otf format=otf foundnam
 system          >   18: filename=lpdf-pdx.xml filetype=tex foundname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml fullname=/home/codegpt/.context/tex/texmf-context/tex/context/base/mkiv/lpdf-pdx.xml usedmethod=database
 system          > stop used files
 system          > start commandline options
-system          >   currentrun="3"
+system          >   currentrun="1"
 system          >   fulljobname="./foliokey-tutorial.tex"
 system          >   input="./foliokey-tutorial.tex"
-system          >   kindofrun="2"
+system          >   kindofrun="1"
 system          >   maxnofruns="9"
 system          >   texmfbinpath="/home/codegpt/.context/tex/texmf-linux-64/bin"
 system          > stop commandline options
@@ -71,9 +70,9 @@ system          >    1: ./foliokey-tutorial.tex
 system          > stop commandline files
 modules         > start used modules
 modules         > stop used modules
-system          >
+system          > 
 system          > status after finishing run
-system          >
+system          > 
 system          >   ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 system          >           string       pool       hash     lookup       node      token     buffer      input       file       nest  parameter       save       font   language       mark     insert        mvl
 system          >   ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -81,83 +80,83 @@ system          >   max    2097152  100000000    2097152    2097152  100000000  
 system          >   min     150000   10000000     150000     150000   10000000    2000000    1000000      10000        500       1000      20000     100000        250        250         50         25         10
 system          >   set     500000   10000000     250000     250000   50000000   10000000   10000000     100000       2000      10000     100000     500000     100000        250        250        250         10
 system          >   stp     100000    1000000     100000     100000    5000000    1000000    1000000      10000        250       1000      10000      10000        250        250         50         25         10
-system          >
-system          >   mem     150000    1049337     150000              10000000    2000000    1000000      10000        500       1000      20000      10000        250        250         50         25         10
+system          > 
+system          >   mem     150000    1049348     150000              10000000    2000000    1000000      10000        500       1000      20000      10000        250        250         50         25         10
 system          >   itm         16          1         16                     9          8          1         32         32        116          4         16          8          8         28         72        116
 system          >   ext          0          0          0          0       1032          0          0          0          0          0          0          0    2590080         96          0          0          0
-system          >   all    2400000    1049337    2400000          1   90001032   16000000    1000000     320000      16000     116000      80000     160000    2592080       2096       1400       1800       1160
-system          >
-system          >   ini    2150727    1030769          0      53558          0     591054                                                                                       0
-system          >   ptr      54312                  5340      54295                577599          0          0          0          0          0          0          9          0         28         11          0
-system          >   top      54313                495867     262146      59048     601753        427         39          5         12         42        282        250        250         50         25         10
+system          >   all    2400000    1049348    2400000          1   90001032   16000000    1000000     320000      16000     116000      80000     160000    2592080       2096       1400       1800       1160
+system          > 
+system          >   ini    2150727    1030769          0      53558          0     591054                                                                                       0                                 
+system          >   ptr      54313                  5340      54296                577550          0          0          0          0          0          0          9          0         28         11          0
+system          >   top      54314                495867     262146      63560     601753        438         39          5         12         42        282        250        250         50         25         10
 system          >   ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-system          >
+system          > 
 system          >   current input type    : initial
-system          >
-system          >   approximate memory    : 118291977 (112 MB)
-system          >
+system          > 
+system          >   approximate memory    : 118291988 (112 MB)
+system          > 
 system          >   expansion depth       : min: 10000, max: 1000000, set: 10000, top: 9
-system          >
+system          > 
 system          >   luabytecode registers : 1031
 system          >   luabytecode bytes     : 16512 (0 MB)
-system          >   luastate bytes now    : 49424071 (47 MB)
-system          >   luastate bytes max    : 49424071 (47 MB)
-system          >
-system          >   file callbacks        : 223
-system          >   saved callbacks       : 884
+system          >   luastate bytes now    : 49864103 (47 MB)
+system          >   luastate bytes max    : 57720579 (55 MB)
+system          > 
+system          >   file callbacks        : 226
+system          >   saved callbacks       : 891
 system          >   direct callbacks      : 5
-system          >   function callbacks    : 1977
+system          >   function callbacks    : 1985
 system          >   value callbacks       : 599
 system          >   message callbacks     : 0
 system          >   bytecode callbacks    : 637
-system          >
+system          > 
 system          >   mp instances          : 0
 system          >   mp estimated memory   : 0 (0 MB)
 system          >   mp file callbacks     : 0
 system          >   mp text callbacks     : 0
 system          >   mp script callbacks   : 0
 system          >   mp log callbacks      : 0
-system          >
-system          >   total callbacks       : 4325
+system          > 
+system          >   total callbacks       : 4343
 system          >   mp total callbacks    : 0
 system          >   backend callbacks     : 0
-system          >
+system          > 
 system          >   linebreak statistics  : context      calls     first    second     final  passonly   subpass
-system          >
-system          >   linebreak statistics  : normal          95        95         0        17         0         0
+system          > 
+system          >   linebreak statistics  : normal          96        96         0        16         0         0
 system          >   linebreak statistics  : vbox            15        15         0         0         0         0
-system          >
-system          >   linebreak statistics  :                110       110         0        17         0         0
-system          >
-system          >   hyphenation state     : checked         198
+system          > 
+system          >   linebreak statistics  :                111       111         0        16         0         0
+system          > 
+system          >   hyphenation state     : checked         202
 system          >   hyphenation state     : exceptions        4
-system          >   hyphenation state     : hyphenated      314
-system          >   hyphenation state     : lists           198
-system          >   hyphenation state     : nothing         120
-system          >   hyphenation state     : words           499
-system          >
+system          >   hyphenation state     : hyphenated      346
+system          >   hyphenation state     : lists           202
+system          >   hyphenation state     : nothing         122
+system          >   hyphenation state     : words           550
+system          > 
 mkxl run stats  > used config file: selfautoparent:/texmf/web2c/texmfcnf.lua
 mkxl run stats  > used cache path: /home/codegpt/.context/tex/texmf-cache/luametatex-cache/context/5fe67e0bfe781ce0dde776fb1556f32e
 mkxl run stats  > resource resolver: loadtime 0.003 seconds, 0 scans with scantime 0.000 seconds, 0 shared scans, 18 found files, scanned paths: <none>
-mkxl run stats  > stored bytecode data: 531 modules (0.167 sec), 106 tables (0.008 sec), 637 chunks (0.174 sec)
+mkxl run stats  > stored bytecode data: 531 modules (0.135 sec), 106 tables (0.007 sec), 637 chunks (0.142 sec)
 mkxl run stats  > traced context lua functions: maxstack: 1909, freed: 0, unreachable: 1909
 mkxl run stats  > cleaned up reserved nodes: 80 nodes, 7 lists of 445
 mkxl run stats  > node memory usage: 24 attribute, 11 attributelist, 10 fontspec, 1 glue, 135 gluespec, 1 kern, 661 mathspec, 2 penalty, 55 specification, 2 temp
-mkxl run stats  > node list callback tasks: 17 unique task lists, 13 instances (re)created, 864 calls
+mkxl run stats  > node list callback tasks: 17 unique task lists, 12 instances (re)created, 872 calls
 mkxl run stats  > used backend: pdf
 mkxl run stats  > randomizer: resumed with value 0.046324381308666673
-mkxl run stats  > jobdata time: 0.004 seconds saving, 0.000 seconds loading
-mkxl run stats  > callbacks: file: 223, saved: 884, direct: 5, function: 1977, value: 599, message: 0, bytecode: 637, late 0, total: 4325 (865 per page)
+mkxl run stats  > jobdata time: 0.007 seconds saving, 0.000 seconds loading
+mkxl run stats  > callbacks: file: 226, saved: 891, direct: 5, function: 1985, value: 599, message: 0, bytecode: 637, late 0, total: 4343 (869 per page)
 mkxl run stats  > loaded patterns: en::1, load time: 0.000
 mkxl run stats  > loaded fonts: 5 files: latinmodernmathcompanion-regular.otf, latinmodern-math.otf, lmmono10-regular.otf, lmroman10-bold.otf, lmroman10-regular.otf
-mkxl run stats  > font engine: otf 3.150, afm 1.541, tfm 1.000, 7 instances, 2 shared in backend, 2 common vectors, 0 common hashes, load time 0.074 seconds
-mkxl run stats  > math tweaking time: 0.029 seconds, 6 math goodie tables
-mkxl run stats  > graphics processing time: 0.003 seconds including tex, 1 processed images, 1 unique asked, 1 bad names
-mkxl run stats  > font embedding time: 0.004 seconds, 3 fonts
+mkxl run stats  > font engine: otf 3.150, afm 1.541, tfm 1.000, 7 instances, 2 shared in backend, 2 common vectors, 0 common hashes, load time 0.069 seconds 
+mkxl run stats  > math tweaking time: 0.024 seconds, 6 math goodie tables
+mkxl run stats  > graphics processing time: 0.002 seconds including tex, 1 processed images, 1 unique asked, 1 bad names
+mkxl run stats  > font embedding time: 0.002 seconds, 3 fonts
 mkxl run stats  > result saved in file: foliokey-tutorial.pdf, compresslevel 1, objectcompresslevel 3, 17 streams, 1 uncompressed, 15 compressed, 1 not compressed, threshold 40
 mkxl run stats  > positions: 4 collected, 0 deltas, 0 shared partials, 0 partial entries
 mkxl run stats  > used platform: linux-64, type: unix, binary subtree: texmf-linux-64
 mkxl run stats  > used engine: luametatex version: 2.11.09, functionality level: 20260727, format id: 731, memory mode: 1, compiler: gcc, cversion: 23
-mkxl run stats  > tex properties: 495867 eqtb slots used of 2097152, 54295 control sequences, 262144 hash slots, 5340 misses, approximate memory usage: 112 MB
-mkxl run stats  > lua properties: engine: lua 5.5, format 6, used memory: 49 MB, ctx: 47 MB, max: 47 MB, symbol mask: utf (τεχ)
-mkxl run stats  > runtime: 0.342 seconds, 5 processed pages, 5 shipped pages, 14.618 pages/second
+mkxl run stats  > tex properties: 495867 eqtb slots used of 2097152, 54296 control sequences, 262144 hash slots, 5340 misses, approximate memory usage: 112 MB
+mkxl run stats  > lua properties: engine: lua 5.5, format 6, used memory: 50 MB, ctx: 47 MB, max: 55 MB, symbol mask: utf (τεχ)
+mkxl run stats  > runtime: 0.298 seconds, 5 processed pages, 5 shipped pages, 16.754 pages/second

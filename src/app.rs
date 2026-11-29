@@ -14,7 +14,7 @@ use nucleo::{Config, Matcher};
 
 use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
-use crate::pdf::{PdfDocument, RectPoints, SearchHit, SelectableChar, Word};
+use crate::pdf::{apply_dark_mode, PdfDocument, RectPoints, SearchHit, SelectableChar, Word};
 use crate::util::{
     checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, save_dark_mode,
     title_from_path,
@@ -22,6 +22,8 @@ use crate::util::{
 
 const PAGE_GAP: f32 = 18.0;
 const DUAL_PAGE_GAP: f32 = 12.0;
+const STATUS_BAR_HEIGHT: f32 = 26.0;
+const SCROLLBAR_WIDTH: f32 = 10.0;
 /// Dual-page rows need two textures each, and recompiling a PDF invalidates
 /// all of them at once. Keep enough for roughly 16 facing-page rows.
 const MAX_CACHED_TEXTURES: usize = 32;
@@ -353,28 +355,29 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                         continue;
                     }
                     let image = match &worker_doc {
-                        Some(doc) => doc
-                            .render_rgba(page, zoom)
-                            .map(|(rgba, w, h)| {
-                                let w = w as usize;
-                                let h = h as usize;
-                                let mut image =
-                                    ColorImage::new([w, h], vec![Color32::WHITE; w * h]);
-                                for (i, px) in image.pixels.iter_mut().enumerate() {
-                                    let s = i * 4;
-                                    *px = if dark_mode {
-                                        Color32::from_rgb(
-                                            255 - rgba[s],
-                                            255 - rgba[s + 1],
-                                            255 - rgba[s + 2],
-                                        )
-                                    } else {
-                                        Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2])
-                                    };
-                                }
-                                image
-                            })
-                            .map_err(|e| e.to_string()),
+                        Some(doc) => {
+                            let image_regions = if dark_mode {
+                                doc.image_regions(page)
+                            } else {
+                                Vec::new()
+                            };
+                            doc.render_rgba(page, zoom)
+                                .map(|(mut rgba, w, h)| {
+                                    let w = w as usize;
+                                    let h = h as usize;
+                                    if dark_mode {
+                                        apply_dark_mode(&mut rgba, w, h, zoom, &image_regions);
+                                    }
+                                    let mut image =
+                                        ColorImage::new([w, h], vec![Color32::WHITE; w * h]);
+                                    for (i, px) in image.pixels.iter_mut().enumerate() {
+                                        let s = i * 4;
+                                        *px = Color32::from_rgb(rgba[s], rgba[s + 1], rgba[s + 2]);
+                                    }
+                                    image
+                                })
+                                .map_err(|e| e.to_string())
+                        }
                         None => Err("document not loaded in render worker".to_string()),
                     };
                     if res_tx
@@ -494,14 +497,24 @@ impl PageLayout {
     }
 }
 
-/// A text selection expressed as glyph indices in reading order. Keeping the
-/// anchors in PDF space means dragging, zooming and copying all agree on the
-/// exact characters the user touched.
-#[derive(Clone, Copy, Debug)]
+/// A text selection expressed as `(page, glyph index)` endpoints. Keeping the
+/// anchors in PDF space means dragging across page boundaries, zooming and
+/// copying all agree on the exact characters the user touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Selection {
-    page: usize,
-    anchor: usize,
-    head: usize,
+    start: (usize, usize),
+    end: (usize, usize),
+}
+
+impl Selection {
+    /// Endpoints in reading order, regardless of drag direction.
+    fn ordered(self) -> ((usize, usize), (usize, usize)) {
+        if self.start <= self.end {
+            (self.start, self.end)
+        } else {
+            (self.end, self.start)
+        }
+    }
 }
 
 /// One reversible annotation mutation. The full row is kept so both undo and
@@ -510,8 +523,10 @@ struct Selection {
 enum UndoOp {
     BookmarkAdded(i64, Bookmark),
     BookmarkDeleted(i64, Bookmark),
-    HighlightAdded(i64, Highlight),
     HighlightDeleted(i64, Highlight),
+    /// One `h<label>` on a multi-page selection creates one DB row per page;
+    /// keep them in a single history entry so `u` removes the whole highlight.
+    HighlightsAdded(i64, Vec<Highlight>),
 }
 
 impl UndoOp {
@@ -519,8 +534,8 @@ impl UndoOp {
         match self {
             Self::BookmarkAdded(id, _)
             | Self::BookmarkDeleted(id, _)
-            | Self::HighlightAdded(id, _)
-            | Self::HighlightDeleted(id, _) => *id,
+            | Self::HighlightDeleted(id, _)
+            | Self::HighlightsAdded(id, _) => *id,
         }
     }
 }
@@ -573,6 +588,11 @@ pub struct FoliokeyApp {
     offset_x: f32,
     offset_y: f32,
     viewport: Vec2,
+    // Right-edge mini-progress. It brightens briefly after any scroll and
+    // remembers the grab offset while the user drags the thumb.
+    last_scroll_activity: Instant,
+    last_scroll_offset: f32,
+    scrollbar_grab: Option<f32>,
 
     count: usize,
     prompt: Option<Prompt>,
@@ -589,7 +609,9 @@ pub struct FoliokeyApp {
     // not document changes.
     char_cache: HashMap<usize, Vec<SelectableChar>>,
     selection_text: String,
-    selection_rects: Vec<(f32, f32, f32, f32)>,
+    selection_rects: HashMap<usize, Vec<(f32, f32, f32, f32)>>,
+    selection_page_texts: HashMap<usize, String>,
+    selection_drag_active: bool,
     selected_highlight: Option<i64>,
     pending_yank: bool,
     undo_stack: Vec<UndoOp>,
@@ -643,6 +665,9 @@ impl FoliokeyApp {
             offset_x: 0.0,
             offset_y: 0.0,
             viewport: Vec2::new(1200.0, 800.0),
+            last_scroll_activity: Instant::now() - Duration::from_secs(3),
+            last_scroll_offset: 0.0,
+            scrollbar_grab: None,
             count: 0,
             prompt: None,
             selector: None,
@@ -655,7 +680,9 @@ impl FoliokeyApp {
             selection: None,
             char_cache: HashMap::new(),
             selection_text: String::new(),
-            selection_rects: Vec::new(),
+            selection_rects: HashMap::new(),
+            selection_page_texts: HashMap::new(),
+            selection_drag_active: false,
             selected_highlight: None,
             pending_yank: false,
             undo_stack: Vec::new(),
@@ -1086,7 +1113,9 @@ impl FoliokeyApp {
         self.selection = None;
         self.char_cache.clear();
         self.selection_rects.clear();
+        self.selection_page_texts.clear();
         self.selection_text.clear();
+        self.selection_drag_active = false;
         self.selected_highlight = None;
         // Undo entries are session-only and carry a doc_id. A reload can
         // change that id (e.g. when two files share an MD5), so stale entries
@@ -2145,6 +2174,8 @@ impl FoliokeyApp {
         self.selection = None;
         self.selection_text.clear();
         self.selection_rects.clear();
+        self.selection_page_texts.clear();
+        self.selection_drag_active = false;
     }
 
     fn chars_for_page(&mut self, page: usize) -> &[SelectableChar] {
@@ -2189,6 +2220,96 @@ impl FoliokeyApp {
         Self::nearest_char_index(chars, point)
     }
 
+    fn rect_distance_sq(rect: Rect, pos: Pos2) -> f32 {
+        let dx = (rect.min.x - pos.x).max(0.0).max(pos.x - rect.max.x);
+        let dy = (rect.min.y - pos.y).max(0.0).max(pos.y - rect.max.y);
+        dx * dx + dy * dy
+    }
+
+    /// Page and glyph under a pointer during a drag. The pointer may be in the
+    /// gap between pages, so choose the nearest page and clamp into its box.
+    fn page_char_at_drag_point(&mut self, pos: Pos2) -> Option<(usize, usize)> {
+        let page_count = self.doc.as_ref()?.page_count;
+        if page_count == 0 {
+            return None;
+        }
+        let base = self.page_at_y(self.offset_y + pos.y);
+        let lo = base.saturating_sub(1);
+        let hi = (base + 1).min(page_count - 1);
+        let mut best: Option<(f32, usize, Rect)> = None;
+        for page in lo..=hi {
+            let Some(rect) = self.page_rect(page) else {
+                continue;
+            };
+            let dist = Self::rect_distance_sq(rect, pos);
+            if best.as_ref().map_or(true, |(d, _, _)| dist < *d) {
+                best = Some((dist, page, rect));
+            }
+        }
+        let (_, page, rect) = best?;
+        let point = Self::point_in_page(pos, rect, self.zoom);
+        let (w, h) = self
+            .page_scaled_sizes
+            .get(page)
+            .copied()
+            .unwrap_or((rect.width(), rect.height()));
+        let clamped = Pos2::new(point.x.clamp(0.0, w), point.y.clamp(0.0, h));
+        let index = self
+            .char_index_at(page, clamped)
+            .or_else(|| self.char_index_at(page, point))?;
+        Some((page, index))
+    }
+
+    /// Continue an active selection drag from the global pointer position.
+    /// Near the viewport edges the document scrolls so a drag can cross pages
+    /// that are not visible yet.
+    fn update_selection_drag(&mut self, ctx: &egui::Context, content_rect: Rect, blocked: bool) {
+        if blocked {
+            self.selection_drag_active = false;
+            return;
+        }
+        if !self.selection_drag_active {
+            return;
+        }
+        let (down, pointer, dt) = ctx.input(|input| {
+            (
+                input.pointer.primary_down(),
+                input.pointer.latest_pos(),
+                input.stable_dt,
+            )
+        });
+        if !down {
+            self.selection_drag_active = false;
+            return;
+        }
+        let Some(pos) = pointer else { return };
+
+        let edge = 36.0;
+        let mut scroll_delta = 0.0;
+        if pos.y < content_rect.min.y + edge {
+            let strength = 1.0 - ((pos.y - content_rect.min.y) / edge).clamp(0.0, 1.0);
+            scroll_delta = -900.0 * strength * dt.min(0.1);
+        } else if pos.y > content_rect.max.y - edge {
+            let strength = 1.0 - ((content_rect.max.y - pos.y) / edge).clamp(0.0, 1.0);
+            scroll_delta = 900.0 * strength * dt.min(0.1);
+        }
+        if scroll_delta.abs() > 0.0 {
+            self.offset_y += scroll_delta;
+            self.clamp_scroll();
+            ctx.request_repaint();
+        }
+
+        if let (Some(head), Some(sel)) = (self.page_char_at_drag_point(pos), self.selection) {
+            if head != sel.end {
+                self.selection = Some(Selection {
+                    start: sel.start,
+                    end: head,
+                });
+                self.refresh_selection();
+            }
+        }
+    }
+
     /// Glyph range covered by a MuPDF word box, used for double-clicks.
     fn char_range_for_rect(&mut self, page: usize, rect: &RectPoints) -> Option<(usize, usize)> {
         let chars = self.chars_for_page(page);
@@ -2225,19 +2346,29 @@ impl FoliokeyApp {
         Some(range)
     }
 
-    fn select_chars(&mut self, page: usize, anchor: usize, head: usize) {
-        let len = self.chars_for_page(page).len();
+    fn clamp_position(&mut self, pos: (usize, usize)) -> Option<(usize, usize)> {
+        let len = self.chars_for_page(pos.0).len();
         if len == 0 {
+            return None;
+        }
+        Some((pos.0, pos.1.min(len - 1)))
+    }
+
+    /// Set both endpoints of a selection. Coordinates are page-local glyph
+    /// indices; endpoints may be on different pages and may be in either order.
+    fn select_positions(&mut self, start: (usize, usize), end: (usize, usize)) {
+        let (Some(start), Some(end)) = (self.clamp_position(start), self.clamp_position(end))
+        else {
             self.clear_selection();
             self.status = "no selectable text on this page".to_string();
             return;
-        }
-        self.selection = Some(Selection {
-            page,
-            anchor: anchor.min(len - 1),
-            head: head.min(len - 1),
-        });
+        };
+        self.selection = Some(Selection { start, end });
         self.refresh_selection();
+    }
+
+    fn select_chars(&mut self, page: usize, anchor: usize, head: usize) {
+        self.select_positions((page, anchor), (page, head));
     }
 
     /// Build copied text and tight per-word boxes between two glyph indices.
@@ -2311,21 +2442,55 @@ impl FoliokeyApp {
         (text, rects)
     }
 
+    /// Rebuild copied text and per-page overlay boxes between two glyph indices.
+    /// Pages always contribute in reading order, even when the drag went up.
     fn refresh_selection(&mut self) {
         let Some(sel) = self.selection else {
             return;
         };
-        let chars = self.chars_for_page(sel.page);
-        let (text, rects) = Self::chars_to_selection(chars, sel.anchor, sel.head);
-        self.selection_text = text;
-        self.selection_rects = rects;
-        if self.selection_rects.is_empty() {
+        let ((first_page, first_idx), (last_page, last_idx)) = sel.ordered();
+        let mut page_texts = HashMap::new();
+        let mut page_rects = HashMap::new();
+        let mut full_text = String::new();
+
+        for page in first_page..=last_page {
+            let chars = self.chars_for_page(page);
+            if chars.is_empty() {
+                continue;
+            }
+            let lo = if page == first_page { first_idx } else { 0 };
+            let hi = if page == last_page {
+                last_idx
+            } else {
+                chars.len() - 1
+            };
+            let (text, rects) = Self::chars_to_selection(chars, lo, hi);
+            if rects.is_empty() {
+                continue;
+            }
+            if !full_text.is_empty() {
+                full_text.push('\n');
+            }
+            full_text.push_str(&text);
+            page_texts.insert(page, text);
+            page_rects.insert(page, rects);
+        }
+
+        if page_rects.is_empty() {
             self.clear_selection();
             self.status = "no text under cursor".to_string();
-        } else {
-            let words = self.selection_text.split_whitespace().count();
-            self.status = format!("selected {words} word(s) — y to copy, h + letter to label");
+            return;
         }
+        self.selection_text = full_text;
+        self.selection_page_texts = page_texts;
+        self.selection_rects = page_rects;
+        let words = self.selection_text.split_whitespace().count();
+        let pages = self.selection_rects.len();
+        self.status = if pages > 1 {
+            format!("selected {words} word(s) on {pages} pages — y to copy, h + letter to label")
+        } else {
+            format!("selected {words} word(s) — y to copy, h + letter to label")
+        };
     }
 
     fn add_highlight(&mut self, kind: char) {
@@ -2337,26 +2502,50 @@ impl FoliokeyApp {
         let Some(id) = self.doc_id else {
             return;
         };
-        let (page, _, _) = self.current_position();
-        let sel_page = self.selection.map(|s| s.page).unwrap_or(page);
-        match self.db.add_highlight(
-            id,
-            &kind.to_string(),
-            sel_page as i32,
-            &self.selection_text,
-            &self.selection_rects,
-        ) {
-            Ok(new_id) => {
-                if let Ok(Some(highlight)) = self.db.highlight_by_id(new_id) {
-                    self.record_undo(|doc_id| UndoOp::HighlightAdded(doc_id, highlight));
+        let mut pages: Vec<usize> = self.selection_rects.keys().copied().collect();
+        pages.sort_unstable();
+        let mut first_id = None;
+        let mut added_rows = Vec::new();
+        let mut error = None;
+        for page in pages {
+            let rects = self.selection_rects.get(&page).cloned().unwrap_or_default();
+            let text = self
+                .selection_page_texts
+                .get(&page)
+                .cloned()
+                .unwrap_or_default();
+            match self
+                .db
+                .add_highlight(id, &kind.to_string(), page as i32, &text, &rects)
+            {
+                Ok(new_id) => {
+                    if first_id.is_none() {
+                        first_id = Some(new_id);
+                    }
+                    if let Ok(Some(highlight)) = self.db.highlight_by_id(new_id) {
+                        added_rows.push(highlight);
+                    }
                 }
-                self.reload_annotations().ok();
-                self.selected_highlight = Some(new_id);
-                self.clear_selection();
-                self.status = format!("highlight {kind} added · u to undo");
+                Err(e) => error = Some(e.to_string()),
             }
-            Err(e) => self.status = format!("highlight failed: {e}"),
         }
+        if added_rows.is_empty() {
+            self.status = format!(
+                "highlight failed: {}",
+                error.unwrap_or_else(|| "nothing selected".to_string())
+            );
+            return;
+        }
+        self.record_undo(|doc_id| UndoOp::HighlightsAdded(doc_id, added_rows));
+        self.reload_annotations().ok();
+        self.selected_highlight = first_id;
+        let count_pages = self.selection_rects.len();
+        self.clear_selection();
+        self.status = if count_pages > 1 {
+            format!("highlight {kind} added on {count_pages} pages · u to undo")
+        } else {
+            format!("highlight {kind} added · u to undo")
+        };
     }
 
     fn delete_selected_highlight(&mut self) {
@@ -2462,11 +2651,20 @@ impl FoliokeyApp {
                     self.db.delete_bookmark(b.id)?;
                 }
             }
-            UndoOp::HighlightAdded(_, h) | UndoOp::HighlightDeleted(_, h) => {
-                if original == matches!(op, UndoOp::HighlightAdded(..)) {
-                    self.db.restore_highlight(doc_id, h)?;
-                } else {
+            UndoOp::HighlightDeleted(_, h) => {
+                if original {
                     self.db.delete_highlight(h.id)?;
+                } else {
+                    self.db.restore_highlight(doc_id, h)?;
+                }
+            }
+            UndoOp::HighlightsAdded(_, rows) => {
+                for h in rows {
+                    if original {
+                        self.db.restore_highlight(doc_id, h)?;
+                    } else {
+                        self.db.delete_highlight(h.id)?;
+                    }
                 }
             }
         }
@@ -3018,6 +3216,21 @@ impl FoliokeyApp {
             let rect = ui.clip_rect();
             ui.painter().rect_filled(rect, 0.0, self.ui_bg());
 
+            let content_rect = Rect::from_min_max(
+                rect.min,
+                Pos2::new(rect.max.x, rect.max.y - STATUS_BAR_HEIGHT),
+            );
+            let (track, thumb) = self.scrollbar_geometry(content_rect);
+            let scrollbar = ui.interact(
+                track,
+                ui.scope_id().with("foliokey-scrollbar"),
+                Sense::click_and_drag(),
+            );
+            let claimed = self.doc.is_some() && Self::scrollbar_claimed(&scrollbar);
+            if self.doc.is_some() {
+                self.handle_scrollbar(&scrollbar, track, thumb);
+            }
+
             if self.doc.is_none() {
                 ui.painter().text(
                     rect.center(),
@@ -3027,10 +3240,12 @@ impl FoliokeyApp {
                     self.ui_fg(),
                 );
             } else {
-                self.draw_pages(ui);
+                self.draw_pages(ui, !claimed);
+                self.update_selection_drag(&ctx, content_rect, claimed);
             }
             let painter = ui.painter();
             self.draw_status(painter, rect);
+            self.paint_scrollbar(painter, track, thumb);
             if let Some(prompt) = &self.prompt {
                 self.draw_prompt(painter, rect, prompt);
             }
@@ -3066,7 +3281,162 @@ impl FoliokeyApp {
         });
     }
 
-    fn draw_pages(&mut self, ui: &mut egui::Ui) {
+    // ---------------------------------------------------------------- scrollbar
+
+    fn scrollbar_geometry(&self, rect: Rect) -> (Rect, Rect) {
+        let track = Rect::from_min_max(
+            Pos2::new(rect.max.x - SCROLLBAR_WIDTH, rect.min.y),
+            Pos2::new(rect.max.x, rect.max.y),
+        );
+        let total = self.total_height();
+        let visible = self.viewport.y.max(1.0);
+        let thumb_h = if total <= visible {
+            track.height()
+        } else {
+            (track.height() * visible / total)
+                .max(28.0)
+                .min(track.height())
+        };
+        let max_offset = (total - visible).max(0.0);
+        let progress = if max_offset <= 0.0 {
+            0.0
+        } else {
+            (self.offset_y / max_offset).clamp(0.0, 1.0)
+        };
+        let top = track.min.y + progress * (track.height() - thumb_h);
+        let thumb = Rect::from_min_size(
+            Pos2::new(track.min.x + 2.0, top),
+            Vec2::new((SCROLLBAR_WIDTH - 4.0).max(2.0), thumb_h),
+        );
+        (track, thumb)
+    }
+
+    fn scrollbar_progress(track: Rect, thumb: Rect, thumb_top: f32) -> f32 {
+        let usable = (track.height() - thumb.height()).max(1.0);
+        ((thumb_top - track.min.y) / usable).clamp(0.0, 1.0)
+    }
+
+    fn scrollbar_jump(&mut self, progress: f32) {
+        let max_offset = (self.total_height() - self.viewport.y).max(0.0);
+        self.offset_y = progress * max_offset;
+        self.clamp_scroll();
+    }
+
+    fn scrollbar_claimed(response: &egui::Response) -> bool {
+        response.hovered()
+            || response.is_pointer_button_down_on()
+            || response.dragged()
+            || response.clicked()
+    }
+
+    fn handle_scrollbar(&mut self, response: &egui::Response, track: Rect, thumb: Rect) {
+        let pointer = response.interact_pointer_pos();
+        if response.drag_started() {
+            let y = pointer.map_or(thumb.center().y, |p| p.y);
+            if (thumb.min.y..=thumb.max.y).contains(&y) {
+                self.scrollbar_grab = Some(y - thumb.min.y);
+            } else {
+                self.scrollbar_grab = Some(thumb.height() * 0.5);
+                let progress = Self::scrollbar_progress(track, thumb, y - thumb.height() * 0.5);
+                self.scrollbar_jump(progress);
+            }
+        } else if response.dragged() {
+            if let Some(pos) = pointer {
+                let grab = self.scrollbar_grab.unwrap_or(thumb.height() * 0.5);
+                let progress = Self::scrollbar_progress(track, thumb, pos.y - grab);
+                self.scrollbar_jump(progress);
+            }
+        } else if response.clicked() {
+            let y = pointer.map_or(thumb.center().y, |p| p.y);
+            let progress = Self::scrollbar_progress(track, thumb, y - thumb.height() * 0.5);
+            self.scrollbar_jump(progress);
+        }
+        if response.drag_stopped() {
+            self.scrollbar_grab = None;
+        }
+    }
+
+    fn scrollbar_track_y(&self, track: Rect, thumb: Rect, doc_y: f32) -> f32 {
+        let total = self.total_height().max(1.0);
+        let usable = (track.height() - thumb.height()).max(0.0);
+        let fraction = (doc_y / total).clamp(0.0, 1.0);
+        track.min.y + thumb.height() * 0.5 + fraction * usable
+    }
+
+    fn paint_scrollbar(&mut self, painter: &Painter, track: Rect, thumb: Rect) {
+        if self.doc.is_none() {
+            return;
+        }
+        if (self.offset_y - self.last_scroll_offset).abs() > 0.1 {
+            self.last_scroll_activity = Instant::now();
+            self.last_scroll_offset = self.offset_y;
+        }
+        let active = self.scrollbar_grab.is_some()
+            || self.last_scroll_activity.elapsed() < Duration::from_millis(1200);
+        let (track_alpha, thumb_alpha) = if active { (90, 210) } else { (24, 80) };
+        let tint = |alpha: u8| {
+            if self.dark_mode {
+                Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+            } else {
+                Color32::from_rgba_unmultiplied(20, 20, 20, alpha)
+            }
+        };
+        painter.rect_filled(track, 4.0, tint(track_alpha));
+        painter.rect_filled(thumb, 4.0, tint(thumb_alpha));
+
+        for bm in &self.bookmarks {
+            let doc_y = self.page_top(bm.page as usize) + bm.y * self.zoom;
+            let y = self.scrollbar_track_y(track, thumb, doc_y);
+            painter.line_segment(
+                [
+                    Pos2::new(track.min.x + 1.0, y),
+                    Pos2::new(track.max.x - 1.0, y),
+                ],
+                (2.0, Color32::from_rgba_unmultiplied(255, 140, 60, 200)),
+            );
+        }
+        for h in &self.highlights {
+            let Some((_, y0, _, _)) = h.rects.first() else {
+                continue;
+            };
+            let doc_y = self.page_top(h.page as usize) + *y0 * self.zoom;
+            let y = self.scrollbar_track_y(track, thumb, doc_y);
+            painter.line_segment(
+                [
+                    Pos2::new(track.min.x + 1.0, y),
+                    Pos2::new(track.max.x - 1.0, y),
+                ],
+                (2.0, Color32::from_rgba_unmultiplied(90, 170, 255, 170)),
+            );
+        }
+
+        if active {
+            let page = self.page_at_y(self.offset_y + self.viewport.y * 0.5);
+            let count = self.doc.as_ref().map_or(0, |d| d.page_count);
+            let label = format!("page {}/{}", page + 1, count);
+            let font = egui::FontId::proportional(12.0);
+            let width = label.len() as f32 * 6.8 + 10.0;
+            let bubble = Rect::from_min_max(
+                Pos2::new(track.min.x - width - 4.0, thumb.center().y - 11.0),
+                Pos2::new(track.min.x - 4.0, thumb.center().y + 11.0),
+            );
+            let bg = if self.dark_mode {
+                Color32::from_gray(18)
+            } else {
+                Color32::from_gray(245)
+            };
+            painter.rect_filled(bubble, 4.0, bg);
+            painter.text(
+                bubble.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font,
+                self.ui_fg(),
+            );
+        }
+    }
+
+    fn draw_pages(&mut self, ui: &mut egui::Ui, allow_interaction: bool) {
         let Some(doc) = &self.doc else { return };
         let page_count = doc.page_count;
         let first = self.page_at_y(self.offset_y).saturating_sub(1);
@@ -3103,7 +3473,7 @@ impl FoliokeyApp {
                 egui::StrokeKind::Outside,
             );
             self.draw_overlays(ui.painter(), page, prect);
-            self.handle_page_interaction(ui, page, prect);
+            self.handle_page_interaction(ui, page, prect, allow_interaction);
         }
 
         // Warm one or two rows outside the viewport so scrolling in dual-page
@@ -3154,8 +3524,8 @@ impl FoliokeyApp {
             painter.rect_filled(r, 1.0, color);
         }
 
-        if self.selection.is_some_and(|sel| sel.page == page) {
-            for (x0, y0, x1, y1) in &self.selection_rects {
+        if let Some(rects) = self.selection_rects.get(&page) {
+            for (x0, y0, x1, y1) in rects {
                 let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
                 painter.rect_filled(r, 1.0, Color32::from_rgba_premultiplied(80, 160, 255, 80));
                 painter.rect_stroke(
@@ -3195,7 +3565,16 @@ impl FoliokeyApp {
         }
     }
 
-    fn handle_page_interaction(&mut self, ui: &mut egui::Ui, page: usize, prect: Rect) {
+    fn handle_page_interaction(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: usize,
+        prect: Rect,
+        allow_interaction: bool,
+    ) {
+        if !allow_interaction {
+            return;
+        }
         let id = ui.scope_id().with(("foliokey-page", page));
         let response = ui.interact(prect, id, Sense::click_and_drag());
         let shift = ui.input(|input| input.modifiers.shift);
@@ -3245,24 +3624,12 @@ impl FoliokeyApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let point = Self::point_in_page(pos, prect, self.zoom);
                 if let Some(index) = self.char_index_at(page, point) {
-                    self.select_chars(page, index, index);
+                    self.select_positions((page, index), (page, index));
+                    // The head is tracked globally so it can cross pages and
+                    // follow the pointer through the gaps between them.
+                    self.selection_drag_active = true;
                 }
             }
-        } else if response.dragged() {
-            let mut head = None;
-            if let Some(pos) = response.interact_pointer_pos() {
-                head = self.char_index_at(page, Self::point_in_page(pos, prect, self.zoom));
-            }
-            if let (Some(head), Some(sel)) = (head, self.selection) {
-                if sel.page == page {
-                    self.selection = Some(Selection { head, ..sel });
-                    self.refresh_selection();
-                }
-            }
-        }
-        if response.drag_stopped() {
-            self.refresh_selection();
-            return;
         }
         if response.clicked() {
             let Some(pos) = response.interact_pointer_pos() else {
@@ -3303,11 +3670,8 @@ impl FoliokeyApp {
             if shift {
                 let index = self.char_index_at(page, point);
                 if let Some(index) = index {
-                    let anchor = self
-                        .selection
-                        .filter(|sel| sel.page == page)
-                        .map_or(index, |sel| sel.anchor);
-                    self.select_chars(page, anchor, index);
+                    let anchor = self.selection.map_or((page, index), |sel| sel.start);
+                    self.select_positions(anchor, (page, index));
                 }
                 return;
             }
@@ -3333,7 +3697,7 @@ impl FoliokeyApp {
     }
 
     fn draw_status(&self, painter: &Painter, rect: Rect) {
-        let h = 26.0;
+        let h = STATUS_BAR_HEIGHT;
         let bar = Rect::from_min_size(
             Pos2::new(rect.min.x, rect.max.y - h),
             Vec2::new(rect.width(), h),
@@ -3921,6 +4285,48 @@ mod tests {
             Some((1200.0 + gap, 600.0 + gap, 600.0 + gap))
         );
         assert_eq!(row_geometry(None, None), None);
+    }
+
+    #[test]
+    fn selection_endpoints_are_sorted_in_reading_order() {
+        let forward = Selection {
+            start: (2, 4),
+            end: (3, 1),
+        };
+        let backward = Selection {
+            start: (3, 1),
+            end: (2, 4),
+        };
+        assert_eq!(forward.ordered(), backward.ordered());
+        assert_eq!(forward.ordered(), ((2, 4), (3, 1)));
+        let ((first, _), (last, _)) = backward.ordered();
+        assert_eq!((first..=last).collect::<Vec<_>>(), vec![2, 3]);
+    }
+
+    #[test]
+    fn scrollbar_progress_maps_thumb_top_to_document_position() {
+        let track = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(10.0, 200.0));
+        let thumb = Rect::from_min_size(Pos2::new(102.0, 50.0), Vec2::new(6.0, 100.0));
+        assert!((FoliokeyApp::scrollbar_progress(track, thumb, 0.0) - 0.0).abs() < 0.001);
+        assert!((FoliokeyApp::scrollbar_progress(track, thumb, 100.0) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn adjacent_glyphs_merge_into_one_selection_rect() {
+        let glyph = |ch, x0, x1, line| SelectableChar {
+            ch,
+            rect: RectPoints {
+                x0,
+                y0: 0.0,
+                x1,
+                y1: 10.0,
+            },
+            line,
+        };
+        let chars = vec![glyph('a', 0.0, 5.0, 0), glyph('b', 5.0, 10.0, 0)];
+        let (text, rects) = FoliokeyApp::chars_to_selection(&chars, 0, 1);
+        assert_eq!(text, "ab");
+        assert_eq!(rects, vec![(0.0, 0.0, 10.0, 10.0)]);
     }
 
     #[test]

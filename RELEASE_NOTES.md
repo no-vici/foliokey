@@ -7,7 +7,9 @@ First public release of **foliokey**, a keyboard-first PDF reader written in Rus
 - Continuous vertical scrolling with vim-like `j`/`k`, `<space>`, `<C-d>`/`<C-u>`, `gg`/`G` and count prefixes
 - `o`/`O` file opening, fuzzy recent documents, `/` search with `n`/`N`
 - Persistent local/global marks, bookmarks and typed text highlights
-- `y` copies selected text; `gh`/`gH` list highlights and `dh` deletes the selected one
+- `y` copies selected text; selection can span pages, and `h<a-z>` highlights every touched page as one undoable group
+- `gh`/`gH` list highlights and `dh` deletes the selected one
+- Gentle dark mode preserves embedded images, including grayscale scans; right-edge progress bar shows bookmarks/highlights and supports drag-to-jump
 - Command palette (`:`), table of contents (`t`), jump history, dark mode and fullscreen
 - Background MuPDF rendering with cached page layout for large documents
 - MD5 document identity and auto-reload that preserves annotations after recompilation
