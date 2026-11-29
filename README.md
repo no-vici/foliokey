@@ -1,6 +1,8 @@
 # foliokey
 
-![foliokey logo](assets/foliokey.svg)
+<div align="center">
+  <img src="assets/foliokey.png" alt="foliokey logo" width="180">
+</div>
 
 A keyboard-first PDF reader that remembers where you were.
 
@@ -78,9 +80,10 @@ A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; rebuild it with `
 The [first release](https://github.com/no-vici/foliokey/releases/tag/v0.1.0) ships binary tarballs built by GitHub Actions:
 
 - `foliokey-0.1.0-linux-x86_64.tar.gz`
-- `foliokey-0.1.0-macos-arm64.tar.gz`
+- `foliokey-0.1.0-macos-universal.tar.gz` — one binary for Intel and Apple Silicon
+- `foliokey-0.1.0-macos-x86_64.tar.gz`, `foliokey-0.1.0-macos-arm64.tar.gz` — single-arch variants
 
-Each tarball contains the `foliokey` binary, default `keys.config`/`prefs.config`, this README, the tutorial PDF and the SVG icon. Put the binary on your `PATH` and copy the configs to `~/.config/foliokey/` if you want to customize them.
+The universal tarball contains a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Each tarball contains the `foliokey` binary, default `keys.config`/`prefs.config`, this README, the tutorial PDF and the SVG icon. Put the binary on your `PATH` and copy the configs to `~/.config/foliokey/` if you want to customize them.
 
 ## Building on Manjaro / Arch
 
