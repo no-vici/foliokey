@@ -124,6 +124,10 @@ pub enum Command {
     FitWidthNoMargins,
     ToggleFullscreen,
     ToggleDarkMode,
+    CyclePageLayout,
+    SinglePage,
+    DualPageEvenLeft,
+    DualPageOddLeft,
     OpenDocument,
     OpenRecent,
     Print,
@@ -187,6 +191,10 @@ impl Command {
             "fit_width_no_margins" => Self::FitWidthNoMargins,
             "toggle_fullscreen" => Self::ToggleFullscreen,
             "toggle_dark_mode" => Self::ToggleDarkMode,
+            "cycle_page_layout" => Self::CyclePageLayout,
+            "single_page" => Self::SinglePage,
+            "dual_page_even_left" => Self::DualPageEvenLeft,
+            "dual_page_odd_left" => Self::DualPageOddLeft,
             "open_document" => Self::OpenDocument,
             "open_recent" => Self::OpenRecent,
             "print" => Self::Print,
@@ -377,6 +385,32 @@ mod tests {
 
         let q = stroke(Key::Q, false, false);
         assert_eq!(map.handle(q, 0), Some((Command::Quit, 1)));
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::V, false, true), 0),
+            Some((Command::CyclePageLayout, 1))
+        );
+        assert!(
+            map.handle(stroke(Key::V, false, false), 0).is_none(),
+            "ve needs both keys"
+        );
+        assert_eq!(
+            map.handle(stroke(Key::E, false, false), 0),
+            Some((Command::DualPageEvenLeft, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::V, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::O, false, false), 0),
+            Some((Command::DualPageOddLeft, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::V, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::S, false, false), 0),
+            Some((Command::SinglePage, 1))
+        );
 
         let mut map = Keymap::parse(include_str!("../config/keys.config"));
         assert!(map.handle(stroke(Key::H, false, false), 0).is_none());

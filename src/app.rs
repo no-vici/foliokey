@@ -20,6 +20,7 @@ use crate::util::{
 };
 
 const PAGE_GAP: f32 = 18.0;
+const DUAL_PAGE_GAP: f32 = 12.0;
 const MAX_CACHED_TEXTURES: usize = 10;
 
 const COMMANDS: &[(&str, &str, Command)] = &[
@@ -57,6 +58,22 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     ("toggle_fullscreen", "<f11>", Command::ToggleFullscreen),
     ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
+    (
+        "cycle_page_layout",
+        "<S-v> · cycle single / odd-left / even-left",
+        Command::CyclePageLayout,
+    ),
+    ("single_page", "vs · one page", Command::SinglePage),
+    (
+        "dual_page_even_left",
+        "ve · two pages, even on left",
+        Command::DualPageEvenLeft,
+    ),
+    (
+        "dual_page_odd_left",
+        "vo · two pages, odd on left",
+        Command::DualPageOddLeft,
+    ),
     ("open_document", "o · pick a PDF", Command::OpenDocument),
     ("open_recent", "O · recent documents", Command::OpenRecent),
     ("print", "<C-p> · print dialog", Command::Print),
@@ -431,6 +448,33 @@ impl Default for SearchState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageLayout {
+    Single,
+    /// Physical page 2 sits on the left, page 3 on the right (book style).
+    DualEvenLeft,
+    /// Physical page 1 sits on the left, page 2 on the right.
+    DualOddLeft,
+}
+
+impl PageLayout {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Single => "single page",
+            Self::DualEvenLeft => "dual page, even on left",
+            Self::DualOddLeft => "dual page, odd on left",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Single => Self::DualOddLeft,
+            Self::DualOddLeft => Self::DualEvenLeft,
+            Self::DualEvenLeft => Self::Single,
+        }
+    }
+}
+
 /// A text selection expressed as glyph indices in reading order. Keeping the
 /// anchors in PDF space means dragging, zooming and copying all agree on the
 /// exact characters the user touched.
@@ -490,6 +534,12 @@ pub struct FoliokeyApp {
     // Cached geometry: rebuilt only on open/zoom, not every frame.
     page_tops: Vec<f32>,
     page_scaled_sizes: Vec<(f32, f32)>,
+    // Dual-page geometry: each page's left inset inside its row, the row's
+    // total width, and the row height (the taller page wins).
+    page_slot_x: Vec<f32>,
+    page_group_width: Vec<f32>,
+    page_row_height: Vec<f32>,
+    page_layout: PageLayout,
     total_doc_height: f32,
 
     // Background MuPDF rendering.
@@ -559,6 +609,10 @@ impl FoliokeyApp {
             last_reload_check: Instant::now(),
             page_tops: Vec::new(),
             page_scaled_sizes: Vec::new(),
+            page_slot_x: Vec::new(),
+            page_group_width: Vec::new(),
+            page_row_height: Vec::new(),
+            page_layout: PageLayout::Single,
             total_doc_height: 0.0,
             doc_gen: 0,
             render_tx,
@@ -624,24 +678,74 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- geometry
 
-    /// Recompute page offsets after opening a file or changing zoom.
+    /// Recompute page offsets after opening a file, changing zoom or changing
+    /// the page layout. In dual mode each row is treated as one centred group.
     fn rebuild_layout(&mut self) {
         self.page_tops.clear();
         self.page_scaled_sizes.clear();
+        self.page_slot_x.clear();
+        self.page_group_width.clear();
+        self.page_row_height.clear();
         let Some(doc) = &self.doc else {
             self.total_doc_height = 0.0;
             return;
         };
         self.page_tops.reserve(doc.page_count);
         self.page_scaled_sizes.reserve(doc.page_count);
+        self.page_slot_x.reserve(doc.page_count);
+        self.page_group_width.reserve(doc.page_count);
+        self.page_row_height.reserve(doc.page_count);
+        let page_count = doc.page_count;
+        let sizes: Vec<(f32, f32)> = (0..page_count).map(|p| doc.page_size(p)).collect();
         let mut top = 0.0;
-        for page in 0..doc.page_count {
-            let (w, h) = doc.page_size(page);
-            let w = w * self.zoom;
-            let h = h * self.zoom;
-            self.page_tops.push(top);
-            self.page_scaled_sizes.push((w, h));
-            top += h + PAGE_GAP;
+
+        let push_page =
+            |app: &mut Self, page: usize, top: f32, slot: f32, group_w: f32, row_h: f32| {
+                let (w, h) = sizes[page];
+                app.page_tops.push(top);
+                app.page_scaled_sizes.push((w * app.zoom, h * app.zoom));
+                app.page_slot_x.push(slot);
+                app.page_group_width.push(group_w);
+                app.page_row_height.push(row_h);
+            };
+
+        if self.page_layout == PageLayout::Single {
+            for page in 0..page_count {
+                let (w, h) = sizes[page];
+                let h = h * self.zoom;
+                push_page(self, page, top, 0.0, w * self.zoom, h);
+                top += h + PAGE_GAP;
+            }
+        } else {
+            for (left, right) in page_pairs(page_count, self.page_layout) {
+                let left_size = left.map(|p| sizes[p]);
+                let right_size = right.map(|p| sizes[p]);
+                let lw = left_size.map_or(0.0, |(w, _)| w * self.zoom);
+                let lh = left_size.map_or(0.0, |(_, h)| h * self.zoom);
+                let rw = right_size.map_or(0.0, |(w, _)| w * self.zoom);
+                let rh = right_size.map_or(0.0, |(_, h)| h * self.zoom);
+                let row_h = lh.max(rh);
+                let (group_w, left_slot) = match (left, right) {
+                    (Some(_), Some(_)) => (lw + DUAL_PAGE_GAP + rw, 0.0),
+                    (Some(_), None) => (lw * 2.0 + DUAL_PAGE_GAP, 0.0),
+                    // A lone right-hand page keeps a blank slot of the same
+                    // width so the page stays on the expected side.
+                    (None, Some(_)) => (rw * 2.0 + DUAL_PAGE_GAP, rw + DUAL_PAGE_GAP),
+                    (None, None) => continue,
+                };
+                if let Some(page) = left {
+                    push_page(self, page, top, left_slot, group_w, row_h);
+                }
+                if let Some(page) = right {
+                    let right_slot = if left.is_some() {
+                        lw + DUAL_PAGE_GAP
+                    } else {
+                        0.0
+                    };
+                    push_page(self, page, top, right_slot, group_w, row_h);
+                }
+                top += row_h + PAGE_GAP;
+            }
         }
         self.total_doc_height = (top - PAGE_GAP).max(0.0);
     }
@@ -666,7 +770,9 @@ impl FoliokeyApp {
     fn page_rect(&self, page: usize) -> Option<Rect> {
         let top = *self.page_tops.get(page)?;
         let (w, h) = *self.page_scaled_sizes.get(page)?;
-        let x = self.offset_x + (self.viewport.x - w) / 2.0;
+        let group_w = self.page_group_width.get(page).copied().unwrap_or(w);
+        let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
+        let x = self.offset_x + (self.viewport.x - group_w) / 2.0 + slot;
         Some(Rect::from_min_size(
             Pos2::new(x, top - self.offset_y),
             Vec2::new(w, h),
@@ -682,7 +788,7 @@ impl FoliokeyApp {
             .partition_point(|&top| top <= y)
             .saturating_sub(1);
         if index + 1 < self.page_tops.len() {
-            let (_, h) = self.page_scaled_sizes[index];
+            let h = self.page_row_height.get(index).copied().unwrap_or(0.0);
             if y >= self.page_tops[index] + h + PAGE_GAP / 2.0 {
                 return index + 1;
             }
@@ -690,27 +796,59 @@ impl FoliokeyApp {
         index.min(self.page_tops.len() - 1)
     }
 
+    /// Page centre relative to the centre of its row. Zero in single-page
+    /// mode; negative for a left-hand page, positive for a right-hand page.
+    fn page_center_offset(&self, page: usize) -> f32 {
+        let (w, _) = self
+            .page_scaled_sizes
+            .get(page)
+            .copied()
+            .unwrap_or((612.0 * self.zoom, 792.0 * self.zoom));
+        let group_w = self.page_group_width.get(page).copied().unwrap_or(w);
+        let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
+        slot + w / 2.0 - group_w / 2.0
+    }
+
+    /// Page under the top-centre of the viewport. In dual mode several pages
+    /// share a row, so x must break the tie between left and right pages.
+    fn page_at_viewport_center(&self) -> usize {
+        let fallback = self.page_at_y(self.offset_y);
+        let x = self.viewport.x * 0.5;
+        let low = fallback.saturating_sub(1);
+        let high = (fallback + 1).min(self.page_tops.len().saturating_sub(1));
+        for page in low..=high {
+            if let Some(rect) = self.page_rect(page) {
+                if rect.min.x <= x && x <= rect.max.x && rect.min.y <= 0.0 && rect.max.y >= 0.0 {
+                    return page;
+                }
+            }
+        }
+        fallback
+    }
+
     fn current_position(&self) -> (usize, f32, f32) {
-        let page = self.page_at_y(self.offset_y);
+        let page = self.page_at_viewport_center();
         let top = self.page_top(page);
         let (w, _) = self
             .page_scaled_sizes
             .get(page)
             .copied()
             .unwrap_or((612.0 * self.zoom, 792.0 * self.zoom));
-        let x = ((w / 2.0 - self.offset_x) / self.zoom).max(0.0);
+        let center_offset = self.page_center_offset(page);
+        let x = ((w / 2.0 - center_offset - self.offset_x) / self.zoom).max(0.0);
         let y = ((self.offset_y - top) / self.zoom).max(0.0);
         (page, x, y)
     }
 
     fn scroll_to(&mut self, page: usize, x_pts: f32, y_pts: f32) {
         self.offset_y = self.page_top(page) + y_pts * self.zoom;
-        let page_width = self
+        let (w, _) = self
             .page_scaled_sizes
             .get(page)
-            .map(|(w, _)| *w)
-            .unwrap_or(self.viewport.x);
-        self.offset_x = page_width / 2.0 - x_pts * self.zoom;
+            .copied()
+            .unwrap_or((self.viewport.x, self.viewport.y));
+        let center_offset = self.page_center_offset(page);
+        self.offset_x = w / 2.0 - center_offset - x_pts * self.zoom;
         self.clamp_scroll();
     }
 
@@ -849,13 +987,13 @@ impl FoliokeyApp {
         let total = self.total_height();
         let max_y = (total - self.viewport.y + 80.0).max(0.0);
         self.offset_y = self.offset_y.clamp(0.0, max_y);
-        let page = self.page_at_y(self.offset_y);
-        let page_w = self
-            .page_scaled_sizes
+        let page = self.page_at_viewport_center();
+        let group_w = self
+            .page_group_width
             .get(page)
-            .map(|(w, _)| *w)
+            .copied()
             .unwrap_or(self.viewport.x);
-        let max_x = ((page_w - self.viewport.x).max(0.0) * 0.5 + 120.0).max(self.viewport.x * 0.5);
+        let max_x = ((group_w - self.viewport.x).max(0.0) * 0.5 + 120.0).max(self.viewport.x * 0.5);
         self.offset_x = self.offset_x.clamp(-max_x, max_x);
     }
 
@@ -870,15 +1008,38 @@ impl FoliokeyApp {
         self.zoom = zoom.clamp(0.25, 8.0);
         self.rebuild_layout();
         self.offset_y = self.page_top(page) + y * self.zoom;
-        let page_width = self
+        let (w, _) = self
             .page_scaled_sizes
             .get(page)
-            .map(|(w, _)| *w)
-            .unwrap_or(self.viewport.x);
-        self.offset_x = page_width / 2.0 - x * self.zoom;
+            .copied()
+            .unwrap_or((self.viewport.x, self.viewport.y));
+        let center_offset = self.page_center_offset(page);
+        self.offset_x = w / 2.0 - center_offset - x * self.zoom;
         self.clear_render_cache();
         self.status = format!("Zoom {}%", (self.zoom * 100.0) as i32);
         self.clamp_scroll();
+    }
+
+    /// Switch page layout while keeping the same spot on the current page in
+    /// view. Textures are zoom-only, so no re-render is needed.
+    fn set_page_layout(&mut self, layout: PageLayout) {
+        if self.doc.is_none() {
+            self.status = "no document open".to_string();
+            return;
+        }
+        let (page, x, y) = self.current_position();
+        self.page_layout = layout;
+        self.rebuild_layout();
+        self.offset_y = self.page_top(page) + y * self.zoom;
+        let (w, _) = self
+            .page_scaled_sizes
+            .get(page)
+            .copied()
+            .unwrap_or((self.viewport.x, self.viewport.y));
+        let center_offset = self.page_center_offset(page);
+        self.offset_x = w / 2.0 - center_offset - x * self.zoom;
+        self.clamp_scroll();
+        self.status = format!("view: {}", layout.label());
     }
 
     // ---------------------------------------------------------------- documents
@@ -1427,7 +1588,13 @@ impl FoliokeyApp {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
                     let (w, _) = doc.page_size(page);
-                    self.set_zoom(((self.viewport.x - 40.0) / w).clamp(0.25, 8.0));
+                    let group_w = self
+                        .page_group_width
+                        .get(page)
+                        .copied()
+                        .unwrap_or(w * self.zoom);
+                    let group_pts = (group_w / self.zoom).max(1.0);
+                    self.set_zoom(((self.viewport.x - 40.0) / group_pts).clamp(0.25, 8.0));
                     self.offset_x = 0.0;
                 }
             }
@@ -1437,10 +1604,19 @@ impl FoliokeyApp {
                     if let Ok((x0, _, x1, _)) = doc.content_bounds(page) {
                         let content_w = (x1 - x0).max(1.0);
                         let (full_w, _) = doc.page_size(page);
-                        let new_zoom = ((self.viewport.x - 40.0) / content_w).clamp(0.25, 8.0);
+                        let group_w = self
+                            .page_group_width
+                            .get(page)
+                            .copied()
+                            .unwrap_or(full_w * self.zoom);
+                        let group_pts = (group_w / self.zoom).max(1.0);
+                        let visible_pts = (group_pts * content_w / full_w.max(1.0)).max(1.0);
+                        let new_zoom = ((self.viewport.x - 40.0) / visible_pts).clamp(0.25, 8.0);
                         self.set_zoom(new_zoom);
+                        let group_w = self.page_group_width.get(page).copied().unwrap_or(0.0);
+                        let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
                         let content_center = (x0 + x1) * 0.5;
-                        self.offset_x = (full_w * 0.5 - content_center) * self.zoom;
+                        self.offset_x = group_w / 2.0 - slot - content_center * self.zoom;
                         self.clamp_scroll();
                     }
                 }
@@ -1456,6 +1632,13 @@ impl FoliokeyApp {
                     "dark mode off".to_string()
                 };
             }
+            Command::CyclePageLayout => {
+                let next = self.page_layout.next();
+                self.set_page_layout(next);
+            }
+            Command::SinglePage => self.set_page_layout(PageLayout::Single),
+            Command::DualPageEvenLeft => self.set_page_layout(PageLayout::DualEvenLeft),
+            Command::DualPageOddLeft => self.set_page_layout(PageLayout::DualOddLeft),
             Command::OpenKeysConfig => self.open_config(&keymap_path()),
             Command::OpenPrefsConfig => self.open_config(&prefs_path()),
             Command::CommandPalette => {
@@ -3514,6 +3697,8 @@ impl FoliokeyApp {
                     "+ / -         zoom in / out (Ctrl+wheel too)",
                     "<f9>/<f10>    fit with / without margins",
                     "<f8>/<f11>    dark mode / fullscreen",
+                    "<S-v>         cycle page layout",
+                    "vs / ve / vo  single / even-left / odd-left dual page",
                     "o / O         open file / recent documents",
                     "<C-p>         print dialog",
                     "m / `         set / jump to mark (uppercase = global)",
@@ -3569,6 +3754,29 @@ fn digit_from_key(key: egui::Key) -> Option<usize> {
     })
 }
 
+/// Rows of physical pages for a layout. `None` is a blank facing page.
+fn page_pairs(count: usize, layout: PageLayout) -> Vec<(Option<usize>, Option<usize>)> {
+    match layout {
+        PageLayout::Single => (0..count).map(|page| (Some(page), None)).collect(),
+        PageLayout::DualOddLeft => (0..count)
+            .step_by(2)
+            .map(|page| (Some(page), (page + 1 < count).then_some(page + 1)))
+            .collect(),
+        PageLayout::DualEvenLeft => {
+            let mut rows = Vec::new();
+            if count > 0 {
+                rows.push((None, Some(0)));
+            }
+            rows.extend(
+                (1..count)
+                    .step_by(2)
+                    .map(|page| (Some(page), (page + 1 < count).then_some(page + 1))),
+            );
+            rows
+        }
+    }
+}
+
 fn texture_key(page: usize, zoom: f32, dark_mode: bool) -> u64 {
     ((page as u64) << 33) | ((dark_mode as u64) << 32) | (zoom.to_bits() as u64)
 }
@@ -3595,4 +3803,40 @@ fn color_for_kind(kind: &str) -> Color32 {
     ];
     let (r, g, b) = colors[idx];
     Color32::from_rgb(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dual_page_pairs_put_each_page_on_its_named_side() {
+        assert_eq!(
+            page_pairs(4, PageLayout::DualOddLeft),
+            vec![(Some(0), Some(1)), (Some(2), Some(3))]
+        );
+        assert_eq!(
+            page_pairs(4, PageLayout::DualEvenLeft),
+            vec![(None, Some(0)), (Some(1), Some(2)), (Some(3), None)]
+        );
+        assert_eq!(
+            page_pairs(3, PageLayout::DualEvenLeft),
+            vec![(None, Some(0)), (Some(1), Some(2))]
+        );
+        assert_eq!(
+            page_pairs(2, PageLayout::Single),
+            vec![(Some(0), None), (Some(1), None)]
+        );
+    }
+
+    #[test]
+    fn page_layout_cycles_back_to_single() {
+        let mut layout = PageLayout::Single;
+        layout = layout.next();
+        assert_eq!(layout, PageLayout::DualOddLeft);
+        layout = layout.next();
+        assert_eq!(layout, PageLayout::DualEvenLeft);
+        layout = layout.next();
+        assert_eq!(layout, PageLayout::Single);
+    }
 }

@@ -210,6 +210,15 @@ pub fn ensure_keymap() -> Result<()> {
         "",
     );
     add("toggle_dark_mode    <f8>", "toggle_dark_mode", "<f8>", "");
+    add(
+        "cycle_page_layout   <S-v>",
+        "cycle_page_layout",
+        "<S-v>",
+        "",
+    );
+    add("single_page         vs", "single_page", "vs", "");
+    add("dual_page_even_left ve", "dual_page_even_left", "ve", "");
+    add("dual_page_odd_left  vo", "dual_page_odd_left", "vo", "");
     add("open_document       o", "open_document", "o", "");
     add("open_recent         O", "open_recent", "O", "");
     add("print               <C-p>", "print", "<C-p>", "");

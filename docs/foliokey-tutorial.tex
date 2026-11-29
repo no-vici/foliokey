@@ -53,6 +53,15 @@ are seeded to \type{~/.config/foliokey/} on first run.
 Most commands accept a numerical prefix. For example \type{10j} scrolls ten steps and
 \type{10n} jumps ten search results ahead.
 
+\section{Page Layout}
+
+\startitemize
+  \item Press \type{<S-v>} to cycle through single page, dual page with odd pages on the left, and dual page with even pages on the left.
+  \item The explicit keys are \type{vs} (single), \type{ve} (even page left, book style) and \type{vo} (odd page left, presentation style). The same commands are available from the \type{:} palette.
+  \item A lone cover page keeps its side: with \type{ve}, page 1 appears on the right and page 2 on the left of the next row.
+  \item \type{<f9>} and \type{<f10>} fit the whole row, not just one page, in dual-page modes.
+\stopitemize
+
 \section{Page Labels and Links}
 
 \startitemize
@@ -158,7 +167,8 @@ moving a visual mark.
   \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR
   \NC double / triple / \type{Shift+click} \NC Select word / line / extend \NC\AR
   \NC \type{Ctrl+click} \NC Follow internal PDF link \NC\AR
-  \NC \type{h} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR
+  \NC \type{<S-v>} / \type{vs} / \type{ve} / \type{vo} \NC Cycle / single / even-left / odd-left layout \NC\AR
+  \NC \type{h<a-z>} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR
   \NC \type{y} \NC Copy selected text \NC\AR
   \NC \type{u} / \type{<C-z>} \NC Undo annotation change \NC\AR
   \NC \type{<C-r>} / \type{<C-y>} \NC Redo annotation change \NC\AR

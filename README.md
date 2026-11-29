@@ -11,6 +11,7 @@ A keyboard-first PDF reader that remembers where you were.
 ## Features
 
 - Continuous vertical document view with smooth wheel scrolling
+- Page layouts: single page, dual page with even pages on left (book) or odd pages on left (presentation)
 - Vim-style key chords and count prefixes (`gg`, `G`, `n`, `N`, `150gg`, ...)
 - `o` opens a PDF; `O` opens a fuzzy recent-document picker
 - Search (`/`, `n`, `N`) with per-result highlights
@@ -47,6 +48,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `+` / `=` / `Shift+=` / `Ctrl+wheel` / `-` | Zoom in / out |
 | `<f9>` / `<f10>` | Fit width with / without white margins |
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
+| `<S-v>` / `vs` / `ve` / `vo` | Cycle layout / single / even-left / odd-left dual page |
 | `o` / `O` | Open file / recent documents |
 | `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
 | `m` + letter | Set mark |
