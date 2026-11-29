@@ -143,6 +143,10 @@ pub enum Command {
     ShowAllHighlights,
     DeleteHighlight,
     Yank,
+    Undo,
+    Redo,
+    ExportAnnotationsJson,
+    ExportAnnotationsMarkdown,
     CommandPalette,
     Help,
     Quit,
@@ -192,6 +196,10 @@ impl Command {
             "show_all_highlights" => Self::ShowAllHighlights,
             "delete_highlight" => Self::DeleteHighlight,
             "yank" => Self::Yank,
+            "undo" => Self::Undo,
+            "redo" => Self::Redo,
+            "export_annotations_json" => Self::ExportAnnotationsJson,
+            "export_annotations_markdown" => Self::ExportAnnotationsMarkdown,
             "command_palette" => Self::CommandPalette,
             "help" => Self::Help,
             "quit" => Self::Quit,
@@ -440,6 +448,20 @@ mod tests {
         assert_eq!(
             map.handle(stroke(Key::T, false, false), 0),
             Some((Command::GotoToc, 1))
+        );
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::U, false, false), 0),
+            Some((Command::Undo, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::Z, true, false), 0),
+            Some((Command::Undo, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::R, true, false), 0),
+            Some((Command::Redo, 1))
         );
     }
 

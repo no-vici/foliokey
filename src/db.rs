@@ -36,6 +36,7 @@ pub struct Bookmark {
     pub page: i32,
     pub x: f32,
     pub y: f32,
+    pub created: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +47,7 @@ pub struct Highlight {
     pub text: String,
     /// page-local rectangles in PDF points: (x0, y0, x1, y1)
     pub rects: Vec<(f32, f32, f32, f32)>,
+    pub created: i64,
 }
 
 pub struct Db {
@@ -275,9 +277,9 @@ impl Db {
     }
 
     pub fn bookmarks(&self, doc_id: i64) -> Result<Vec<Bookmark>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id,desc,page,x,y FROM bookmarks WHERE doc_id=?1 ORDER BY page, y")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id,desc,page,x,y,created FROM bookmarks WHERE doc_id=?1 ORDER BY page, y",
+        )?;
         let rows = stmt.query_map(params![doc_id], |r| {
             Ok(Bookmark {
                 id: r.get(0)?,
@@ -285,6 +287,7 @@ impl Db {
                 page: r.get(2)?,
                 x: r.get(3)?,
                 y: r.get(4)?,
+                created: r.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -297,7 +300,7 @@ impl Db {
     pub fn all_bookmarks(&self) -> Result<Vec<(DocRecord, Bookmark)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.last_access,
-                    b.id,b.desc,b.page,b.x,b.y
+                    b.id,b.desc,b.page,b.x,b.y,b.created
              FROM bookmarks b JOIN documents d ON d.id=b.doc_id
              ORDER BY d.last_access DESC, b.page, b.y",
         )?;
@@ -320,6 +323,7 @@ impl Db {
                     page: r.get(11)?,
                     x: r.get(12)?,
                     y: r.get(13)?,
+                    created: r.get(14)?,
                 },
             ))
         })?;
@@ -333,6 +337,35 @@ impl Db {
     pub fn delete_bookmark(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM bookmarks WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn bookmark_by_id(&self, id: i64) -> Result<Option<Bookmark>> {
+        self.conn
+            .query_row(
+                "SELECT id,desc,page,x,y,created FROM bookmarks WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Bookmark {
+                        id: r.get(0)?,
+                        desc: r.get(1)?,
+                        page: r.get(2)?,
+                        x: r.get(3)?,
+                        y: r.get(4)?,
+                        created: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Re-insert a bookmark with its original id, used by undo/redo.
+    pub fn restore_bookmark(&self, doc_id: i64, b: &Bookmark) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO bookmarks (id,doc_id,desc,page,x,y,created) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![b.id, doc_id, b.desc, b.page, b.x, b.y, b.created],
+        )?;
         Ok(())
     }
 
@@ -354,7 +387,7 @@ impl Db {
 
     pub fn highlights(&self, doc_id: i64) -> Result<Vec<Highlight>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,kind,page,text,rects FROM highlights WHERE doc_id=?1 ORDER BY page, id",
+            "SELECT id,kind,page,text,rects,created FROM highlights WHERE doc_id=?1 ORDER BY page, id",
         )?;
         let rows = stmt.query_map(params![doc_id], |r| {
             let json: String = r.get(4)?;
@@ -365,6 +398,7 @@ impl Db {
                 page: r.get(2)?,
                 text: r.get(3)?,
                 rects,
+                created: r.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -377,7 +411,7 @@ impl Db {
     pub fn all_highlights(&self) -> Result<Vec<(DocRecord, Highlight)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.last_access,
-                    h.id,h.kind,h.page,h.text,h.rects
+                    h.id,h.kind,h.page,h.text,h.rects,h.created
              FROM highlights h JOIN documents d ON d.id=h.doc_id
              ORDER BY d.last_access DESC, h.page, h.id",
         )?;
@@ -402,6 +436,7 @@ impl Db {
                     page: r.get(11)?,
                     text: r.get(12)?,
                     rects,
+                    created: r.get(14)?,
                 },
             ))
         })?;
@@ -415,6 +450,39 @@ impl Db {
     pub fn delete_highlight(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM highlights WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn highlight_by_id(&self, id: i64) -> Result<Option<Highlight>> {
+        self.conn
+            .query_row(
+                "SELECT id,kind,page,text,rects,created FROM highlights WHERE id=?1",
+                params![id],
+                |r| {
+                    let json: String = r.get(4)?;
+                    let rects: Vec<(f32, f32, f32, f32)> =
+                        serde_json::from_str(&json).unwrap_or_default();
+                    Ok(Highlight {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        page: r.get(2)?,
+                        text: r.get(3)?,
+                        rects,
+                        created: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Re-insert a highlight with its original id, used by undo/redo.
+    pub fn restore_highlight(&self, doc_id: i64, h: &Highlight) -> Result<()> {
+        let json = serde_json::to_string(&h.rects)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO highlights (id,doc_id,kind,page,text,rects,created) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![h.id, doc_id, h.kind, h.page, h.text, json, h.created],
+        )?;
         Ok(())
     }
 

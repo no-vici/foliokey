@@ -43,7 +43,7 @@ are seeded to \type{~/.config/foliokey/} on first run.
   \item Press \type{-} to zoom out and \type{+} or \type{Shift+=} to zoom in. Plain \type{=} and \type{Ctrl+wheel} also work.
   \item \type{<f11>} toggles fullscreen. \type{<f8>} toggles dark mode.
   \item \type{<f9>} fits the page to the window width including white margins; \type{<f10>} fits while ignoring those margins.
-  \item Enter \type{gg} to go to the first page. For a specific page use \type{[NUM]gg}, for example \type{31gg} jumps to page 31. \type{<home>} opens a page prompt.
+  \item Enter \type{gg} to go to the first page. For a specific page use \type{[NUM]gg}, for example \type{31gg} jumps to page 31. \type{<home>} opens a page prompt that also accepts PDF page labels, for example \type{iv}. The status bar shows the label followed by the physical page number when they differ.
   \item \type{G} or \type{<end>} goes to the last page.
   \item Press \type{t} to open the table of contents, if the PDF has one.
   \item \type{<backspace>}, \type{<C-left>} and \type{<C-right>} move backward and forward in jump history.
@@ -52,6 +52,14 @@ are seeded to \type{~/.config/foliokey/} on first run.
 
 Most commands accept a numerical prefix. For example \type{10j} scrolls ten steps and
 \type{10n} jumps ten search results ahead.
+
+\section{Page Labels and Links}
+
+\startitemize
+  \item Papers often number front matter with roman numerals. Foliokey reads the PDF's \type{/PageLabels} tree and shows that label in the status bar, bookmark list, highlight list and table of contents.
+  \item At the page prompt, type either a physical number or a label such as \type{iv} or \type{A-1}.
+  \item Hold \type{Ctrl} (or \type{Cmd} on macOS) and click an internal PDF link to follow it. The mouse cursor changes over a link. External web links are reported in the status bar but are not opened.
+\stopitemize
 
 \section{Command Palette}
 
@@ -95,13 +103,16 @@ still be run from the palette.
   \item After jumping to a bookmark, \type{db} deletes the closest bookmark.
 \stopitemize
 
-\section{Highlights}
+\section{Highlights and Annotations}
 
 \startitemize
   \item Drag over text to select words, then press \type{y} to copy them to the clipboard.
+  \item Double-click selects one word; triple-click selects the whole line. \type{Shift+click} extends the current selection.
   \item Press \type{h} followed by a lower-case letter to highlight the selected words. The letter is the highlight type; different types use different colors.
   \item \type{gh} lists highlights in the current document; \type{gH} lists highlights across all documents.
   \item Select a highlight in the list or click it on the page, then press \type{dh} to delete it.
+  \item Press \type{u} or \type{<C-z>} to undo the last bookmark or highlight change; \type{<C-r>} or \type{<C-y>} redoes it. Undo history is scoped to the document you were reading.
+  \item Run \type{export_annotations_json} or \type{export_annotations_markdown} from the \type{:} palette to back up the current document's bookmarks, highlights and marks.
 \stopitemize
 
 \section{Configuration}
@@ -133,6 +144,7 @@ moving a visual mark.
   \NC \type{o} / \type{O} \NC Open PDF / recent documents \NC\AR
   \NC \type{gg} / \type{G} / \type{<end>} \NC First / last page \NC\AR
   \NC \type{[NUM]gg} \NC Jump to page number \NC\AR
+  \NC \type{<home>} \NC Jump to page number or PDF label \NC\AR
   \NC \type{j} / \type{k} \NC Small scroll down / up \NC\AR
   \NC \type{<space>} / \type{<S-space>} \NC Screen down / up \NC\AR
   \NC \type{<C-d>} / \type{<C-u>} \NC Half page down / up \NC\AR
@@ -144,8 +156,12 @@ moving a visual mark.
   \NC \type{n} / \type{N} \NC Next / previous result \NC\AR
   \NC \type{m} / \type{`} \NC Set / jump to mark \NC\AR
   \NC \type{b} / \type{gb} / \type{gB} / \type{db} \NC Bookmarks \NC\AR
+  \NC double / triple / \type{Shift+click} \NC Select word / line / extend \NC\AR
+  \NC \type{Ctrl+click} \NC Follow internal PDF link \NC\AR
   \NC \type{h} / \type{gh} / \type{gH} / \type{dh} \NC Highlights \NC\AR
   \NC \type{y} \NC Copy selected text \NC\AR
+  \NC \type{u} / \type{<C-z>} \NC Undo annotation change \NC\AR
+  \NC \type{<C-r>} / \type{<C-y>} \NC Redo annotation change \NC\AR
   \NC \type{+}, \type{=}, \type{-} \NC Zoom in / out \NC\AR
   \NC \type{<f8>} / \type{<f9>} / \type{<f10>} / \type{<f11>} \NC Dark mode / fit / fit no margins / fullscreen \NC\AR
   \NC \type{:} \NC Command palette \NC\AR

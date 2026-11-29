@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use mupdf::{Colorspace, Document, Matrix, Outline, Quad, TextExtractOptions};
+use mupdf::pdf::PdfDocument as MuPdfDocument;
+use mupdf::{Colorspace, DestinationKind, Matrix, Outline, Quad, TextExtractOptions};
 
 #[derive(Clone, Debug)]
 pub struct RectPoints {
@@ -44,32 +45,96 @@ pub struct Word {
     pub rect: RectPoints,
 }
 
+/// An interactive link extracted from a PDF page. Coordinates are page-local
+/// PDF points, the same space used by words and highlights.
+#[derive(Clone, Debug)]
+pub struct LinkHit {
+    pub rect: RectPoints,
+    pub target_page: Option<usize>,
+    pub target_x: Option<f32>,
+    pub target_y: Option<f32>,
+    pub uri: String,
+}
+
+impl LinkHit {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.rect.x0 <= x && x <= self.rect.x1 && self.rect.y0 <= y && y <= self.rect.y1
+    }
+}
+
 pub struct PdfDocument {
-    inner: Document,
+    inner: MuPdfDocument,
     pub page_count: usize,
     page_sizes: Vec<(f32, f32)>,
+    page_labels: Vec<String>,
 }
 
 impl PdfDocument {
     pub fn open(path: &Path) -> Result<Self> {
-        let inner = Document::open(&path.to_string_lossy().to_string())
+        let inner = MuPdfDocument::open(&path.to_string_lossy().to_string())
             .with_context(|| format!("opening PDF {}", path.display()))?;
         let count = inner.page_count().context("reading page count")?.max(0) as usize;
         let mut page_sizes = Vec::with_capacity(count);
+        let mut page_labels = Vec::with_capacity(count);
         for p in 0..count {
             let page = inner.load_page(p as i32)?;
             let b = page.bounds()?;
             page_sizes.push(((b.x1 - b.x0).max(1.0), (b.y1 - b.y0).max(1.0)));
+            // MuPDF resolves /PageLabels (roman front matter, prefixed
+            // appendices, ...). Fall back to the physical page number when a
+            // document has no label tree.
+            let label = inner.page_label(p).unwrap_or_default();
+            let label = label.trim();
+            page_labels.push(if label.is_empty() {
+                (p + 1).to_string()
+            } else {
+                label.to_string()
+            });
         }
         Ok(Self {
             inner,
             page_count: count,
             page_sizes,
+            page_labels,
         })
     }
 
     pub fn page_size(&self, page: usize) -> (f32, f32) {
         self.page_sizes.get(page).copied().unwrap_or((612.0, 792.0))
+    }
+
+    pub fn page_label(&self, page: usize) -> String {
+        self.page_labels
+            .get(page)
+            .cloned()
+            .unwrap_or_else(|| (page + 1).to_string())
+    }
+
+    /// Resolve a user-typed label such as `iv` or `A-1` to a physical page.
+    pub fn resolve_label(&self, text: &str) -> Option<usize> {
+        let needle = text.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        if let Some(page) = self
+            .page_labels
+            .iter()
+            .position(|label| label.eq_ignore_ascii_case(needle))
+        {
+            return Some(page);
+        }
+        // Be forgiving about a leading zero: `04` should find label `4`.
+        let stripped = needle.trim_start_matches('0');
+        if !stripped.is_empty() {
+            if let Some(page) = self
+                .page_labels
+                .iter()
+                .position(|label| label.eq_ignore_ascii_case(stripped))
+            {
+                return Some(page);
+            }
+        }
+        None
     }
 
     /// Nested table of contents, flattened indented titles to page numbers.
@@ -190,5 +255,84 @@ impl PdfDocument {
                 },
             })
             .collect())
+    }
+
+    /// Interactive (internal) links on a page. External URIs are returned for
+    /// informational purposes but the reader only follows `dest` links.
+    pub fn links(&self, page: usize) -> Vec<LinkHit> {
+        let Ok(mupdf_page) = self.inner.load_page(page as i32) else {
+            return Vec::new();
+        };
+        let Ok(iter) = mupdf_page.links() else {
+            return Vec::new();
+        };
+        iter.map(|link| {
+            let (target_page, target_x, target_y) = if let Some(dest) = link.dest {
+                let (x, y) = match dest.kind {
+                    DestinationKind::XYZ { left, top, .. } => (left, top),
+                    DestinationKind::FitH { top } | DestinationKind::FitBH { top } => (None, top),
+                    DestinationKind::FitV { left } | DestinationKind::FitBV { left } => {
+                        (left, None)
+                    }
+                    DestinationKind::FitR { left, top, .. } => (Some(left), Some(top)),
+                    _ => (None, None),
+                };
+                (Some(dest.loc.page_number as usize), x, y)
+            } else {
+                (None, None, None)
+            };
+            LinkHit {
+                rect: RectPoints {
+                    x0: link.bounds.x0,
+                    y0: link.bounds.y0,
+                    x1: link.bounds.x1,
+                    y1: link.bounds.y1,
+                },
+                target_page,
+                target_x,
+                target_y,
+                uri: link.uri,
+            }
+        })
+        .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mupdf::pdf::{PageLabelRule, PageLabelStyle};
+    use mupdf::Size;
+
+    #[test]
+    fn reads_and_resolves_page_labels() {
+        let mut raw = MuPdfDocument::new();
+        for _ in 0..3 {
+            raw.new_page(Size::A4).unwrap();
+        }
+        raw.set_page_label_rule(PageLabelRule {
+            index: 0,
+            style: PageLabelStyle::LowerRoman,
+            prefix: String::new(),
+            start: 1,
+        })
+        .unwrap();
+        raw.set_page_label_rule(PageLabelRule::new(2, PageLabelStyle::Decimal))
+            .unwrap();
+
+        let path = std::env::temp_dir().join(format!(
+            "foliokey-page-label-test-{}.pdf",
+            std::process::id()
+        ));
+        raw.save(path.to_str().unwrap()).unwrap();
+
+        let doc = PdfDocument::open(&path).unwrap();
+        assert_eq!(doc.page_label(0), "i");
+        assert_eq!(doc.page_label(1), "ii");
+        assert_eq!(doc.page_label(2), "1");
+        assert_eq!(doc.resolve_label("II"), Some(1));
+        assert_eq!(doc.resolve_label("1"), Some(2));
+        assert!(doc.links(0).is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -108,6 +108,26 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         Command::DeleteHighlight,
     ),
     ("yank", "y · copy selected text", Command::Yank),
+    (
+        "undo",
+        "u / <C-z> · undo last annotation change",
+        Command::Undo,
+    ),
+    (
+        "redo",
+        "<C-r> / <C-y> · redo annotation change",
+        Command::Redo,
+    ),
+    (
+        "export_annotations_json",
+        "palette only · export annotations as JSON",
+        Command::ExportAnnotationsJson,
+    ),
+    (
+        "export_annotations_markdown",
+        "palette only · export annotations as Markdown",
+        Command::ExportAnnotationsMarkdown,
+    ),
     ("help", "? · help", Command::Help),
     ("quit", "q / <C-q>", Command::Quit),
 ];
@@ -414,6 +434,33 @@ struct Selection {
     end: Pos2,
 }
 
+/// One reversible annotation mutation. The full row is kept so both undo and
+/// redo can restore it verbatim, including its database id and timestamp.
+#[derive(Clone, Debug)]
+enum UndoOp {
+    BookmarkAdded(i64, Bookmark),
+    BookmarkDeleted(i64, Bookmark),
+    HighlightAdded(i64, Highlight),
+    HighlightDeleted(i64, Highlight),
+}
+
+impl UndoOp {
+    fn doc_id(&self) -> i64 {
+        match self {
+            Self::BookmarkAdded(id, _)
+            | Self::BookmarkDeleted(id, _)
+            | Self::HighlightAdded(id, _)
+            | Self::HighlightDeleted(id, _) => *id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportFormat {
+    Json,
+    Markdown,
+}
+
 #[derive(Clone, Debug)]
 struct HistoryEntry {
     path: Option<PathBuf>,
@@ -466,6 +513,9 @@ pub struct FoliokeyApp {
     selection_rects: Vec<(f32, f32, f32, f32)>,
     selected_highlight: Option<i64>,
     pending_yank: bool,
+    undo_stack: Vec<UndoOp>,
+    redo_stack: Vec<UndoOp>,
+    pending_export: Option<ExportFormat>,
 
     status: String,
     show_help: bool,
@@ -524,6 +574,9 @@ impl FoliokeyApp {
             selection_rects: Vec::new(),
             selected_highlight: None,
             pending_yank: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            pending_export: None,
             status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
             show_help: false,
             open_dialog: false,
@@ -588,6 +641,15 @@ impl FoliokeyApp {
 
     fn page_top(&self, page: usize) -> f32 {
         self.page_tops.get(page).copied().unwrap_or(0.0)
+    }
+
+    /// Page label from the PDF's /PageLabels tree, falling back to the
+    /// physical page number when the document has no labels.
+    fn page_label(&self, page: usize) -> String {
+        self.doc
+            .as_ref()
+            .map(|doc| doc.page_label(page))
+            .unwrap_or_else(|| (page + 1).to_string())
     }
 
     fn page_rect(&self, page: usize) -> Option<Rect> {
@@ -1297,7 +1359,7 @@ impl FoliokeyApp {
                 self.suppress_next_text = true;
                 self.prompt = Some(Prompt {
                     kind: PromptKind::GotoPage,
-                    label: "page:",
+                    label: "page / label:",
                     text: String::new(),
                 });
             }
@@ -1474,6 +1536,16 @@ impl FoliokeyApp {
                     let words = text.split_whitespace().count();
                     self.status = format!("copied {words} word(s) to clipboard");
                 }
+            }
+            Command::Undo => self.undo(),
+            Command::Redo => self.redo(),
+            Command::ExportAnnotationsJson => {
+                self.pending_export = Some(ExportFormat::Json);
+                self.status = "choose where to save annotations (JSON)".to_string();
+            }
+            Command::ExportAnnotationsMarkdown => {
+                self.pending_export = Some(ExportFormat::Markdown);
+                self.status = "choose where to save annotations (Markdown)".to_string();
             }
         }
     }
@@ -1712,11 +1784,16 @@ impl FoliokeyApp {
                 }
             }
             PromptKind::GotoPage => {
-                if let Ok(page) = text.parse::<usize>() {
-                    self.navigate_to_page(page.saturating_sub(1), 0.0);
-                    self.status = format!("page {}", page);
+                let target = if let Ok(number) = text.parse::<usize>() {
+                    Some(number.saturating_sub(1))
                 } else {
-                    self.status = "invalid page number".to_string();
+                    self.doc.as_ref().and_then(|doc| doc.resolve_label(&text))
+                };
+                if let Some(page) = target {
+                    self.navigate_to_page(page, 0.0);
+                    self.status = format!("page {} ({})", self.page_label(page), page + 1);
+                } else {
+                    self.status = "invalid page number or label".to_string();
                 }
             }
             PromptKind::Bookmark => {
@@ -1735,9 +1812,12 @@ impl FoliokeyApp {
                         }
                     };
                     match self.db.add_bookmark(id, &desc, page as i32, x, y) {
-                        Ok(_) => {
+                        Ok(new_id) => {
+                            if let Ok(Some(bookmark)) = self.db.bookmark_by_id(new_id) {
+                                self.record_undo(|doc_id| UndoOp::BookmarkAdded(doc_id, bookmark));
+                            }
                             self.reload_annotations().ok();
-                            self.status = format!("bookmark added: {desc}");
+                            self.status = format!("bookmark added: {desc} · u to undo");
                         }
                         Err(e) => self.status = format!("bookmark failed: {e}"),
                     }
@@ -1780,12 +1860,17 @@ impl FoliokeyApp {
                         &self.selection_rects,
                     ) {
                         Ok(new_id) => {
+                            if let Ok(Some(highlight)) = self.db.highlight_by_id(new_id) {
+                                self.record_undo(|doc_id| {
+                                    UndoOp::HighlightAdded(doc_id, highlight)
+                                });
+                            }
                             self.reload_annotations().ok();
                             self.selected_highlight = Some(new_id);
                             self.selection = None;
                             self.selection_rects.clear();
                             self.selection_text.clear();
-                            self.status = format!("highlight {} added", kind);
+                            self.status = format!("highlight {kind} added · u to undo");
                         }
                         Err(e) => self.status = format!("highlight failed: {e}"),
                     }
@@ -1842,6 +1927,98 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- selection
 
+    fn point_in_page(pos: Pos2, prect: Rect, zoom: f32) -> Pos2 {
+        Pos2::new((pos.x - prect.min.x) / zoom, (pos.y - prect.min.y) / zoom)
+    }
+
+    /// Find the word under a point, with a small tolerance so clicking the
+    /// gap between two words still selects the nearer one.
+    fn word_at(&self, page: usize, point: Pos2) -> Option<Word> {
+        let words = self.doc.as_ref()?.words(page).ok()?;
+        let mut best: Option<(f32, Word)> = None;
+        for word in words {
+            let r = &word.rect;
+            let inside = r.x0 <= point.x && point.x <= r.x1 && r.y0 <= point.y && point.y <= r.y1;
+            if inside {
+                return Some(word);
+            }
+            let cx = (r.x0 + r.x1) * 0.5;
+            let cy = (r.y0 + r.y1) * 0.5;
+            let dx = (point.x - cx).abs().max(0.0);
+            let dy = (point.y - cy).abs().max(0.0);
+            let dist = (dx * dx + dy * dy).sqrt();
+            let tolerance = (r.y1 - r.y0).max(4.0) * 1.5;
+            if dist <= tolerance && best.as_ref().map_or(true, |(d, _)| dist < *d) {
+                best = Some((dist, word));
+            }
+        }
+        best.map(|(_, word)| word)
+    }
+
+    /// All words on the same visual line as `anchor`, in reading order.
+    fn words_on_line(&self, page: usize, anchor: &Word) -> Vec<Word> {
+        let Some(doc) = &self.doc else {
+            return Vec::new();
+        };
+        let center = (anchor.rect.y0 + anchor.rect.y1) * 0.5;
+        let tolerance = ((anchor.rect.y1 - anchor.rect.y0) * 0.8).max(4.0);
+        let mut line: Vec<Word> = doc
+            .words(page)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|word| {
+                let y = (word.rect.y0 + word.rect.y1) * 0.5;
+                (y - center).abs() <= tolerance
+            })
+            .collect();
+        line.sort_by(|a, b| {
+            a.rect
+                .x0
+                .partial_cmp(&b.rect.x0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        line
+    }
+
+    /// Select an already-computed set of words without re-running rectangular
+    /// hit-testing, which would pick up neighbours of a double-clicked word.
+    fn select_words(&mut self, page: usize, words: Vec<Word>) {
+        if words.is_empty() {
+            return;
+        }
+        let x0 = words
+            .iter()
+            .map(|w| w.rect.x0)
+            .fold(f32::INFINITY, f32::min);
+        let y0 = words
+            .iter()
+            .map(|w| w.rect.y0)
+            .fold(f32::INFINITY, f32::min);
+        let x1 = words
+            .iter()
+            .map(|w| w.rect.x1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let y1 = words
+            .iter()
+            .map(|w| w.rect.y1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        self.selection = Some(Selection {
+            page,
+            start: Pos2::new(x0, y0),
+            end: Pos2::new(x1, y1),
+        });
+        self.selection_text = words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.selection_rects = words.iter().map(|w| w.rect.tuple()).collect();
+        self.status = format!(
+            "selected {} word(s) — press y to copy or h then a-z",
+            words.len()
+        );
+    }
+
     fn finalize_selection(&mut self) {
         let Some(sel) = self.selection else { return };
         let Some(doc) = &self.doc else { return };
@@ -1895,13 +2072,18 @@ impl FoliokeyApp {
             self.status = "select a highlight first".to_string();
             return;
         };
+        let Some(highlight) = self.db.highlight_by_id(id).ok().flatten() else {
+            self.status = "highlight not found".to_string();
+            return;
+        };
         if let Err(e) = self.db.delete_highlight(id) {
             self.status = format!("delete failed: {e}");
             return;
         }
+        self.record_undo(|doc_id| UndoOp::HighlightDeleted(doc_id, highlight));
         self.reload_annotations().ok();
         self.selected_highlight = None;
-        self.status = "highlight deleted".to_string();
+        self.status = "highlight deleted · u to undo".to_string();
     }
 
     /// Delete the highlight currently highlighted in the `gh` selector.
@@ -1919,14 +2101,19 @@ impl FoliokeyApp {
                 _ => return,
             }
         };
+        let Some(highlight) = self.db.highlight_by_id(id).ok().flatten() else {
+            self.status = "highlight not found".to_string();
+            return;
+        };
         if let Err(e) = self.db.delete_highlight(id) {
             self.status = format!("delete failed: {e}");
             return;
         }
+        self.record_undo(|doc_id| UndoOp::HighlightDeleted(doc_id, highlight));
         self.reload_annotations().ok();
         self.selected_highlight = None;
         self.selector = None;
-        self.status = "highlight deleted from list".to_string();
+        self.status = "highlight deleted from list · u to undo".to_string();
     }
 
     fn delete_nearest_bookmark(&mut self) {
@@ -1941,12 +2128,245 @@ impl FoliokeyApp {
             }
         }
         if let Some((_, id)) = best {
-            if self.db.delete_bookmark(id).is_ok() {
-                self.reload_annotations().ok();
-                self.status = "bookmark deleted".to_string();
+            if let Ok(Some(bookmark)) = self.db.bookmark_by_id(id) {
+                if self.db.delete_bookmark(id).is_ok() {
+                    self.record_undo(|doc_id| UndoOp::BookmarkDeleted(doc_id, bookmark));
+                    self.reload_annotations().ok();
+                    self.status = "bookmark deleted · u to undo".to_string();
+                }
             }
         } else {
             self.status = "no bookmark on this page".to_string();
+        }
+    }
+
+    // ------------------------------------------------------ annotation history
+
+    fn record_undo(&mut self, make: impl FnOnce(i64) -> UndoOp) {
+        let Some(doc_id) = self.doc_id else {
+            return;
+        };
+        self.undo_stack.push(make(doc_id));
+        self.redo_stack.clear();
+        if self.undo_stack.len() > 100 {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    /// `original = true` reapplies the recorded operation (redo); otherwise
+    /// its inverse is applied (undo).
+    fn apply_annotation_op(&self, op: &UndoOp, original: bool) -> Result<()> {
+        let doc_id = op.doc_id();
+        match op {
+            UndoOp::BookmarkAdded(_, b) | UndoOp::BookmarkDeleted(_, b) => {
+                if original == matches!(op, UndoOp::BookmarkAdded(..)) {
+                    self.db.restore_bookmark(doc_id, b)?;
+                } else {
+                    self.db.delete_bookmark(b.id)?;
+                }
+            }
+            UndoOp::HighlightAdded(_, h) | UndoOp::HighlightDeleted(_, h) => {
+                if original == matches!(op, UndoOp::HighlightAdded(..)) {
+                    self.db.restore_highlight(doc_id, h)?;
+                } else {
+                    self.db.delete_highlight(h.id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn op_for_current_doc(&self, op: &UndoOp) -> bool {
+        self.doc_id == Some(op.doc_id())
+    }
+
+    fn undo(&mut self) {
+        let Some(op) = self.undo_stack.pop() else {
+            self.status = "nothing to undo".to_string();
+            return;
+        };
+        if !self.op_for_current_doc(&op) {
+            self.undo_stack.push(op);
+            self.status = "undo history belongs to another document".to_string();
+            return;
+        }
+        match self.apply_annotation_op(&op, false) {
+            Ok(()) => {
+                self.reload_annotations().ok();
+                self.selected_highlight = None;
+                self.redo_stack.push(op);
+                self.status = "undo · <C-r> to redo".to_string();
+            }
+            Err(e) => {
+                self.undo_stack.push(op);
+                self.status = format!("undo failed: {e}");
+            }
+        }
+    }
+
+    fn redo(&mut self) {
+        let Some(op) = self.redo_stack.pop() else {
+            self.status = "nothing to redo".to_string();
+            return;
+        };
+        if !self.op_for_current_doc(&op) {
+            self.redo_stack.push(op);
+            self.status = "redo history belongs to another document".to_string();
+            return;
+        }
+        match self.apply_annotation_op(&op, true) {
+            Ok(()) => {
+                self.reload_annotations().ok();
+                self.undo_stack.push(op);
+                self.status = "redo".to_string();
+            }
+            Err(e) => {
+                self.redo_stack.push(op);
+                self.status = format!("redo failed: {e}");
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- export
+
+    fn build_export(&self, format: ExportFormat) -> Option<(String, String)> {
+        let id = self.doc_id?;
+        let record = self.db.document_by_id(id).ok().flatten();
+        let title = record
+            .as_ref()
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| "untitled".to_string());
+        let path = record.as_ref().map(|r| r.path.clone()).unwrap_or_default();
+        let checksum = record
+            .as_ref()
+            .map(|r| r.checksum.clone())
+            .unwrap_or_default();
+        let label = |page: i32| self.page_label(page as usize);
+
+        let content = match format {
+            ExportFormat::Json => {
+                let bookmarks: Vec<_> = self
+                    .bookmarks
+                    .iter()
+                    .map(|b| {
+                        serde_json::json!({
+                            "desc": b.desc,
+                            "page": b.page + 1,
+                            "page_label": label(b.page),
+                            "x": b.x,
+                            "y": b.y,
+                        })
+                    })
+                    .collect();
+                let highlights: Vec<_> = self
+                    .highlights
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "kind": h.kind,
+                            "page": h.page + 1,
+                            "page_label": label(h.page),
+                            "text": h.text,
+                            "rects": h.rects,
+                        })
+                    })
+                    .collect();
+                let marks: Vec<_> = self
+                    .marks
+                    .iter()
+                    .map(|m| {
+                        serde_json::json!({
+                            "symbol": m.symbol,
+                            "page": m.page + 1,
+                            "page_label": label(m.page),
+                            "x": m.x,
+                            "y": m.y,
+                        })
+                    })
+                    .collect();
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "format": "foliokey-annotations",
+                    "version": 1,
+                    "title": title,
+                    "path": path,
+                    "checksum": checksum,
+                    "bookmarks": bookmarks,
+                    "highlights": highlights,
+                    "marks": marks,
+                }))
+                .ok()?
+            }
+            ExportFormat::Markdown => {
+                let mut out = format!("# {title}\n\nSource: `{path}`\nMD5: `{checksum}`\n");
+                out.push_str(&format!("\n## Bookmarks ({})\n\n", self.bookmarks.len()));
+                for b in &self.bookmarks {
+                    out.push_str(&format!(
+                        "- p. {} ({}) — {}\n",
+                        b.page + 1,
+                        label(b.page),
+                        b.desc
+                    ));
+                }
+                out.push_str(&format!("\n## Highlights ({})\n", self.highlights.len()));
+                for h in &self.highlights {
+                    out.push_str(&format!(
+                        "\n### p. {} ({}) · type {}\n\n> {}\n",
+                        h.page + 1,
+                        label(h.page),
+                        h.kind,
+                        h.text.replace('\n', "\n> ")
+                    ));
+                }
+                out.push_str(&format!("\n## Marks ({})\n\n", self.marks.len()));
+                for m in &self.marks {
+                    out.push_str(&format!(
+                        "- `{}` p. {} ({})\n",
+                        m.symbol,
+                        m.page + 1,
+                        label(m.page)
+                    ));
+                }
+                out
+            }
+        };
+        let ext = match format {
+            ExportFormat::Json => "json",
+            ExportFormat::Markdown => "md",
+        };
+        Some((content, ext.to_string()))
+    }
+
+    fn save_annotations(&mut self, format: ExportFormat) {
+        let Some((content, ext)) = self.build_export(format) else {
+            self.status = "no document open".to_string();
+            return;
+        };
+        let title = self
+            .doc_id
+            .and_then(|id| self.db.document_by_id(id).ok().flatten())
+            .map(|r| r.title)
+            .unwrap_or_else(|| "foliokey".to_string());
+        let stem: String = title
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let name = format!("{stem}-annotations.{ext}");
+        let mut dialog = rfd::FileDialog::new().set_file_name(&name);
+        dialog = match format {
+            ExportFormat::Json => dialog.add_filter("JSON", &["json"]),
+            ExportFormat::Markdown => dialog.add_filter("Markdown", &["md", "markdown"]),
+        };
+        if let Some(path) = dialog.save_file() {
+            match std::fs::write(&path, content) {
+                Ok(()) => self.status = format!("annotations exported to {}", path.display()),
+                Err(e) => self.status = format!("export failed: {e}"),
+            }
         }
     }
 
@@ -1980,7 +2400,7 @@ impl FoliokeyApp {
         for b in &self.bookmarks {
             items.push(SelectorItem {
                 label: b.desc.clone(),
-                sub: format!("page {}", b.page + 1),
+                sub: format!("page {}", self.page_label(b.page as usize)),
                 action: SelectorAction::GotoBookmark(b.id),
             });
         }
@@ -2006,7 +2426,11 @@ impl FoliokeyApp {
             };
             items.push(SelectorItem {
                 label: preview,
-                sub: format!("page {} · type {}", h.page + 1, h.kind),
+                sub: format!(
+                    "page {} · type {}",
+                    self.page_label(h.page as usize),
+                    h.kind
+                ),
                 action: SelectorAction::GotoHighlight(h.id),
             });
         }
@@ -2029,7 +2453,7 @@ impl FoliokeyApp {
             for (title, page) in doc.outline() {
                 items.push(SelectorItem {
                     label: title,
-                    sub: format!("page {}", page + 1),
+                    sub: format!("page {}", self.page_label(page)),
                     action: SelectorAction::GotoLocation(path.clone(), page, x, 0.0),
                 });
             }
@@ -2057,7 +2481,7 @@ impl FoliokeyApp {
                 let x = self.location_x_for(&doc);
                 items.push(SelectorItem {
                     label: format!("{} — {}", doc.title, b.desc),
-                    sub: format!("page {} · {}", b.page + 1, doc.path),
+                    sub: format!("page {} · {}", self.page_label(b.page as usize), doc.path),
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         b.page as usize,
@@ -2092,7 +2516,12 @@ impl FoliokeyApp {
                 let x = self.location_x_for(&doc);
                 items.push(SelectorItem {
                     label: preview,
-                    sub: format!("{} · page {} · type {}", doc.title, h.page + 1, h.kind),
+                    sub: format!(
+                        "{} · page {} · type {}",
+                        doc.title,
+                        self.page_label(h.page as usize),
+                        h.kind
+                    ),
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         h.page as usize,
@@ -2278,6 +2707,9 @@ impl FoliokeyApp {
                 }
             }
         }
+        if let Some(format) = self.pending_export.take() {
+            self.save_annotations(format);
+        }
 
         self.viewport = ui.available_size();
         egui::CentralPanel::default().show(ui, |ui| {
@@ -2454,12 +2886,46 @@ impl FoliokeyApp {
     fn handle_page_interaction(&mut self, ui: &mut egui::Ui, page: usize, prect: Rect) {
         let id = ui.scope_id().with(("foliokey-page", page));
         let response = ui.interact(prect, id, Sense::click_and_drag());
+        let shift = ui.input(|input| input.modifiers.shift);
+        let follow_link = ui.input(|input| input.modifiers.ctrl || input.modifiers.mac_cmd);
+
+        if follow_link {
+            if let Some(pos) = response.hover_pos() {
+                let point = Self::point_in_page(pos, prect, self.zoom);
+                let over_link = self.doc.as_ref().is_some_and(|doc| {
+                    doc.links(page)
+                        .iter()
+                        .any(|link| link.contains(point.x, point.y))
+                });
+                if over_link {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
+
+        if response.triple_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let point = Self::point_in_page(pos, prect, self.zoom);
+                if let Some(word) = self.word_at(page, point) {
+                    let words = self.words_on_line(page, &word);
+                    self.select_words(page, words);
+                    return;
+                }
+            }
+        }
+        if response.double_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let point = Self::point_in_page(pos, prect, self.zoom);
+                if let Some(word) = self.word_at(page, point) {
+                    self.select_words(page, vec![word]);
+                    return;
+                }
+            }
+        }
+
         if response.drag_started() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Pos2::new(
-                    (pos.x - prect.min.x) / self.zoom,
-                    (pos.y - prect.min.y) / self.zoom,
-                );
+                let point = Self::point_in_page(pos, prect, self.zoom);
                 self.selection = Some(Selection {
                     page,
                     start: point,
@@ -2469,10 +2935,7 @@ impl FoliokeyApp {
         } else if let Some(s) = &mut self.selection {
             if s.page == page {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    s.end = Pos2::new(
-                        (pos.x - prect.min.x) / self.zoom,
-                        (pos.y - prect.min.y) / self.zoom,
-                    );
+                    s.end = Self::point_in_page(pos, prect, self.zoom);
                 }
             }
         }
@@ -2481,26 +2944,71 @@ impl FoliokeyApp {
             return;
         }
         if response.clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let x = (pos.x - prect.min.x) / self.zoom;
-                let y = (pos.y - prect.min.y) / self.zoom;
-                let mut found = None;
-                for h in &self.highlights {
-                    if h.page as usize != page {
-                        continue;
+            let Some(pos) = response.interact_pointer_pos() else {
+                return;
+            };
+            let point = Self::point_in_page(pos, prect, self.zoom);
+
+            if follow_link {
+                let link = self.doc.as_ref().and_then(|doc| {
+                    doc.links(page)
+                        .into_iter()
+                        .find(|link| link.contains(point.x, point.y))
+                });
+                if let Some(link) = link {
+                    let valid = link.target_page.is_some_and(|p| {
+                        p < self.doc.as_ref().map_or(usize::MAX, |d| d.page_count)
+                    });
+                    if !valid {
+                        self.status = format!("external link: {}", link.uri);
+                        return;
                     }
-                    if h.rects
-                        .iter()
-                        .any(|(x0, y0, x1, y1)| *x0 <= x && x <= *x1 && *y0 <= y && y <= *y1)
-                    {
-                        found = Some(h.id);
-                        break;
+                    let target = link.target_page.unwrap_or(0);
+                    let y = link.target_y.unwrap_or(0.0).max(0.0);
+                    if let Some(x) = link.target_x {
+                        self.navigate_to(target, x, y);
+                    } else {
+                        self.navigate_to_page(target, y);
+                    }
+                    self.status = format!(
+                        "followed link to page {} ({})",
+                        self.page_label(target),
+                        target + 1
+                    );
+                }
+                return;
+            }
+
+            if shift {
+                match &mut self.selection {
+                    Some(sel) if sel.page == page => sel.end = point,
+                    _ => {
+                        self.selection = Some(Selection {
+                            page,
+                            start: point,
+                            end: point,
+                        });
                     }
                 }
-                if let Some(id) = found {
-                    self.selected_highlight = Some(id);
-                    self.status = "highlight selected — dh to delete".to_string();
+                self.finalize_selection();
+                return;
+            }
+
+            let mut found = None;
+            for h in &self.highlights {
+                if h.page as usize != page {
+                    continue;
                 }
+                if h.rects.iter().any(|(x0, y0, x1, y1)| {
+                    *x0 <= point.x && point.x <= *x1 && *y0 <= point.y && point.y <= *y1
+                }) {
+                    found = Some(h.id);
+                    break;
+                }
+            }
+            if let Some(id) = found {
+                self.selected_highlight = Some(id);
+                self.status = "highlight selected — dh to delete".to_string();
             }
         }
     }
@@ -2519,10 +3027,26 @@ impl FoliokeyApp {
         } else {
             ((page + 1) * 100) / page_count
         };
+        let label = self.page_label(page);
+        let last_label = if page_count == 0 {
+            "0".to_string()
+        } else {
+            self.page_label(page_count - 1)
+        };
+        let page_text = if label == (page + 1).to_string() {
+            format!("page {}/{}", page + 1, page_count)
+        } else {
+            format!(
+                "page {}/{} ({}/{})",
+                label,
+                last_label,
+                page + 1,
+                page_count
+            )
+        };
         let mut text = format!(
-            "foliokey  ·  page {}/{}  ·  {}% read  ·  {}% zoom  ·  {}",
-            page + 1,
-            page_count,
+            "foliokey  ·  {}  ·  {}% read  ·  {}% zoom  ·  {}",
+            page_text,
             progress.min(100),
             (self.zoom * 100.0) as i32,
             self.status
@@ -2910,6 +3434,8 @@ impl FoliokeyApp {
                     "h<a-z>        highlight selected text with type",
                     "gh / gH / dh  list here / list all / delete",
                     "y             copy selected text",
+                    "u / <C-z>     undo annotation change",
+                    "<C-r>/<C-y>   redo annotation change",
                     "/ / <C-f>     search",
                     ":             command palette",
                     "?             toggle this help",
@@ -2918,7 +3444,9 @@ impl FoliokeyApp {
                     ui.monospace(line);
                 }
                 ui.separator();
-                ui.label("Drag over text to select words, then press y to copy or h + a letter.");
+                ui.label("Drag to select; double-click = word, triple-click = line, shift+click extends.");
+                ui.label("Ctrl/Cmd+click follows internal PDF links. Home accepts PDF page labels (e.g. iv).");
+                ui.label("Use the command palette (:) to export annotations as JSON or Markdown.");
             });
         if !open {
             self.show_help = false;

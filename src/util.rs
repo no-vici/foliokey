@@ -194,6 +194,10 @@ pub fn ensure_keymap() -> Result<()> {
     add("show_all_highlights gH", "show_all_highlights", "gH", "");
     add("delete_highlight    dh", "delete_highlight", "dh", "");
     add("yank                y", "yank", "y", "");
+    add("undo                u", "undo", "u", "");
+    add("undo                <C-z>", "undo", "<C-z>", "");
+    add("redo                <C-r>", "redo", "<C-r>", "");
+    add("redo                <C-y>", "redo", "<C-y>", "");
     add("command_palette     :", "command_palette", ":", "");
     add("command_palette     <S-:>", "command_palette", "<S-:>", "");
     add("help                ?", "help", "?", "");

@@ -17,6 +17,9 @@ A keyboard-first PDF reader that remembers where you were.
 - Marks (`m` + letter, `` ` `` + letter; uppercase marks are global across documents)
 - Bookmarks (`b`, `gb`, `db`)
 - Text highlights by dragging over words, then pressing `h` + a letter (`a`–`z`)
+- Double-click selects a word, triple-click a line, and Shift+click extends the selection
+- Ctrl/Cmd+click follows internal PDF links; PDF page labels (e.g. roman front matter) work in the status bar and page prompt
+- Undo/redo annotation changes (`u` / `<C-z>`, `<C-r>` / `<C-y>`) and export annotations as JSON or Markdown from the palette
 - Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
 - Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)
 - Trackpad swipe-down advances the document; mouse wheel keeps the conventional direction
@@ -31,6 +34,7 @@ A keyboard-first PDF reader that remembers where you were.
 | Key | Action |
 | --- | --- |
 | `gg` / `G` / `<end>` | First / last page (`150gg` jumps to page 150) |
+| `<home>` | Jump to a page number or PDF page label (e.g. `iv`) |
 | `j` / `k` | Small scroll down / up (`10j` for ten steps, hold to repeat) |
 | `<space>` / `<S-space>` | Screen down / up |
 | `<C-d>` / `<C-u>` | Half page down / up (hold to repeat) |
@@ -47,11 +51,15 @@ A keyboard-first PDF reader that remembers where you were.
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
-| drag + `h` + letter | Highlight selected words |
+| drag / double-click / triple-click / Shift+click | Select words / word / line / extend |
+| Ctrl/Cmd+click | Follow an internal PDF link |
+| `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
 | `gh` then `dh` | Delete the highlighted row directly from the list |
 | `y` | Copy selected text to clipboard |
-| `:` | Command palette (fuzzy-search all commands) |
+| `u` / `<C-z>` | Undo last annotation change |
+| `<C-r>` / `<C-y>` | Redo annotation change |
+| `:` | Command palette (fuzzy-search all commands, export annotations) |
 | `?` | Help |
 | `q` / `<C-q>` | Quit |
 
