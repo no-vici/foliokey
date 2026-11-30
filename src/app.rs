@@ -431,7 +431,6 @@ struct SelectorItem {
     action: SelectorAction,
 }
 
-#[allow(dead_code)]
 struct Selector {
     kind: SelectorKind,
     title: String,
@@ -442,7 +441,6 @@ struct Selector {
     haystacks: Vec<String>,
 }
 
-#[allow(dead_code)]
 struct SearchState {
     query: String,
     hits: Vec<SearchHit>,
@@ -1719,7 +1717,8 @@ impl FoliokeyApp {
                 let hit = self.search.hits[self.search.current].clone();
                 self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
                 self.status = format!(
-                    "search {}/{}",
+                    "search '{}' {}/{}",
+                    self.search.query,
                     self.search.current + 1,
                     self.search.hits.len()
                 );
@@ -3188,6 +3187,19 @@ impl FoliokeyApp {
         self.poll_rendered_pages(&ctx);
         self.reload_document_if_changed();
         self.handle_events(&ctx);
+        let dropped_pdf = ctx.input(|input| {
+            input.raw.dropped_files.iter().find_map(|file| {
+                let path = file.path();
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                    .then(|| path.to_path_buf())
+            })
+        });
+        if let Some(path) = dropped_pdf {
+            if let Err(e) = self.open_document_with_history(&path) {
+                self.status = format!("open failed: {e}");
+            }
+        }
         self.apply_held_input(&ctx);
         if self.pending_yank {
             self.pending_yank = false;
@@ -4156,7 +4168,7 @@ impl FoliokeyApp {
                 }
                 ui.separator();
                 ui.label("Drag to select; double-click = word, triple-click = line, shift+click extends.");
-                ui.label("Ctrl/Cmd+click follows PDF links and opens web links. Home accepts PDF page labels (e.g. iv).");
+                ui.label("Drop a PDF to open it. Ctrl/Cmd+click follows PDF links and opens web links. Home accepts page labels (e.g. iv).");
                 ui.label("Use the command palette (:) to export annotations as JSON or Markdown.");
             });
         if !open {

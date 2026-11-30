@@ -22,7 +22,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Double-click selects a word, triple-click a line, and Shift+click extends the selection across pages
 - Ctrl/Cmd+click follows internal PDF links and opens external web links in the default browser; PDF page labels (e.g. roman front matter) work in the status bar and page prompt
 - Undo/redo annotation changes (`u` / `<C-z>`, `<C-r>` / `<C-y>`) and export annotations as JSON or Markdown from the palette
-- Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
+- Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`; you can also drag a PDF onto the window
 - Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)
 - Trackpad swipe-down advances the document; mouse wheel keeps the conventional direction
 - Page rendering on a background thread with a cached layout for large documents; MuPDF pixmaps are rendered at physical device resolution, so text stays sharp on HiDPI screens
@@ -95,7 +95,7 @@ The [first release](https://github.com/no-vici/foliokey/releases/tag/v0.1.0) shi
 - `foliokey-0.1.0-linux-x86_64.tar.gz`
 - `foliokey-0.1.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
 
-The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Open the DMG and drag `foliokey.app` to Applications. Configs, README, tutorial PDF and icon are bundled inside the app; the default config files are copied to `~/.config/foliokey/` on first run. The Linux tarball contains the binary, default configs, README, tutorial PDF and SVG icon.
+The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Open the DMG and drag `foliokey.app` to Applications. Configs, README, tutorial PDF and icon are bundled inside the app; the default config files are copied to `~/.config/foliokey/` on first run. The Linux tarball contains the binary, default configs, README, tutorial PDF, SVG icon and an `install.sh` that installs everything under `~/.local/` and registers the desktop entry.
 
 ## Building on Arch based system
 

@@ -5,6 +5,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::util::{data_dir, database_path};
 
+// `page_count` and `last_access` mirror the docs table for future UI/recent
+// sorting; keep them rather than rewriting every query during a release.
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct DocRecord {
@@ -20,7 +22,6 @@ pub struct DocRecord {
     pub last_access: i64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Mark {
     pub symbol: String,

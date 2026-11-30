@@ -49,6 +49,38 @@ jobs:
           cp config/keys.config config/prefs.config "$staging/"
           cp README.md docs/foliokey-tutorial.pdf assets/foliokey.svg "$staging/"
           cp foliokey.desktop "$staging/"
+          cat > "$staging/install.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          bin="$HOME/.local/bin"
+          apps="$HOME/.local/share/applications"
+          icons="$HOME/.local/share/icons/hicolor/scalable/apps"
+          docs="$HOME/.local/share/doc/foliokey"
+
+          mkdir -p "$bin" "$apps" "$icons" "$docs"
+          install -m 755 "$dir/foliokey" "$bin/foliokey"
+          install -m 644 "$dir/foliokey.svg" "$icons/foliokey.svg"
+          install -m 644 "$dir/README.md" "$docs/README.md"
+          install -m 644 "$dir/foliokey-tutorial.pdf" "$docs/foliokey-tutorial.pdf"
+          cat > "$apps/foliokey.desktop" <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=Foliokey
+          Comment=Keyboard-first PDF reader
+          Exec=$bin/foliokey %f
+          Icon=foliokey
+          Terminal=false
+          Categories=Office;Viewer;
+          MimeType=application/pdf;
+          StartupNotify=true
+          DESKTOP
+
+          update-desktop-database "$apps" 2>/dev/null || true
+          echo "Installed foliokey to $bin/foliokey"
+          echo "To make it the PDF default: xdg-mime default foliokey.desktop application/pdf"
+          EOF
+          chmod +x "$staging/install.sh"
           tar -czf "$asset" -C dist foliokey
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
@@ -162,6 +194,22 @@ jobs:
             <key>CFBundleVersion</key><string>1</string>
             <key>CFBundleIconFile</key><string>foliokey.icns</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>CFBundleDocumentTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleTypeName</key><string>PDF Document</string>
+                <key>CFBundleTypeRole</key><string>Viewer</string>
+                <key>LSHandlerRank</key><string>Alternate</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                  <string>com.adobe.pdf</string>
+                </array>
+                <key>CFBundleTypeExtensions</key>
+                <array>
+                  <string>pdf</string>
+                </array>
+              </dict>
+            </array>
           </dict>
           </plist>
           EOF
