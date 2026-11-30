@@ -35,6 +35,12 @@ const MAX_PAGE_TEXTURE_PIXELS: usize = 16_000_000;
 /// Dual-page rows need two textures each, and recompiling a PDF invalidates
 /// all of them at once. Keep enough for roughly 16 facing-page rows.
 const MAX_CACHED_TEXTURES: usize = 32;
+/// Thumbnails are small, so keep many more of them without evicting page
+/// textures used by the main view.
+const MAX_CACHED_THUMBNAILS: usize = 256;
+/// Logical width of one sidebar thumbnail. Rendering uses physical pixels via
+/// `pixels_per_point`, so this stays crisp on HiDPI displays.
+const THUMBNAIL_WIDTH: f32 = 112.0;
 
 const COMMANDS: &[(&str, &str, Command)] = &[
     ("goto_beginning", "gg · first page", Command::GotoBeginning),
@@ -178,6 +184,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "palette only · export annotations as Markdown",
         Command::ExportAnnotationsMarkdown,
     ),
+    (
+        "toggle_sidebar",
+        "<C-b> · toggle left side pane",
+        Command::ToggleSidebar,
+    ),
     ("help", "? · help", Command::Help),
     ("quit", "q / <C-q>", Command::Quit),
 ];
@@ -198,6 +209,12 @@ struct Prompt {
     text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderKind {
+    Page,
+    Thumbnail,
+}
+
 enum RenderMsg {
     OpenDoc {
         gen: u64,
@@ -207,6 +224,7 @@ enum RenderMsg {
         gen: u64,
         key: u64,
         page: usize,
+        kind: RenderKind,
         /// Effective MuPDF scale: logical zoom multiplied by pixels per point.
         scale: f32,
         rotation: u16,
@@ -219,6 +237,7 @@ struct RenderResult {
     gen: u64,
     key: u64,
     page: usize,
+    kind: RenderKind,
     scale: f32,
     rotation: u16,
     dark_mode: bool,
@@ -245,6 +264,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     gen,
                     key,
                     page,
+                    kind,
                     scale,
                     rotation,
                     dark_mode,
@@ -288,6 +308,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                             gen,
                             key,
                             page,
+                            kind,
                             scale,
                             rotation,
                             dark_mode,
@@ -303,6 +324,35 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
     });
 
     (req_tx, res_rx)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarMode {
+    Thumbnails,
+    Annotations,
+    Bookmarks,
+    Marks,
+    Toc,
+}
+
+impl SidebarMode {
+    const ALL: [Self; 5] = [
+        Self::Thumbnails,
+        Self::Annotations,
+        Self::Bookmarks,
+        Self::Marks,
+        Self::Toc,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Thumbnails => "Thumbnails",
+            Self::Annotations => "Annotations",
+            Self::Bookmarks => "Bookmarks",
+            Self::Marks => "Marks",
+            Self::Toc => "Table of contents",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,6 +551,11 @@ pub struct FoliokeyApp {
     pending_renders: HashSet<u64>,
     textures: HashMap<u64, TextureHandle>,
     texture_order: Vec<u64>,
+    // Sidebar thumbnails use a separate low-resolution cache so they never
+    // evict the full-size textures needed by the main document view.
+    pending_thumbnails: HashSet<u64>,
+    thumbnail_textures: HashMap<u64, TextureHandle>,
+    thumbnail_order: Vec<u64>,
 
     zoom: f32,
     offset_x: f32,
@@ -538,6 +593,11 @@ pub struct FoliokeyApp {
 
     status: String,
     show_help: bool,
+    show_sidebar: bool,
+    sidebar_mode: SidebarMode,
+    /// Rectangle from the previous frame, used to keep wheel events inside the
+    /// sidebar from scrolling the document underneath it.
+    sidebar_rect: Option<Rect>,
     open_dialog: bool,
     suppress_next_text: bool,
     held_key: Option<egui::Key>,
@@ -581,6 +641,9 @@ impl FoliokeyApp {
             pending_renders: HashSet::new(),
             textures: HashMap::new(),
             texture_order: Vec::new(),
+            pending_thumbnails: HashSet::new(),
+            thumbnail_textures: HashMap::new(),
+            thumbnail_order: Vec::new(),
             zoom: 1.0,
             offset_x: 0.0,
             offset_y: 0.0,
@@ -610,6 +673,9 @@ impl FoliokeyApp {
             pending_export: None,
             status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
             show_help: false,
+            show_sidebar: false,
+            sidebar_mode: SidebarMode::Thumbnails,
+            sidebar_rect: None,
             open_dialog: false,
             suppress_next_text: false,
             held_key: None,
@@ -992,6 +1058,9 @@ impl FoliokeyApp {
         self.textures.clear();
         self.texture_order.clear();
         self.pending_renders.clear();
+        self.thumbnail_textures.clear();
+        self.thumbnail_order.clear();
+        self.pending_thumbnails.clear();
     }
 
     fn set_zoom(&mut self, zoom: f32) {
@@ -1270,6 +1339,10 @@ impl FoliokeyApp {
     fn handle_events(&mut self, ctx: &egui::Context) {
         let mut open_dialog = false;
         let mut quit = false;
+        let pointer_in_sidebar = self.sidebar_rect.is_some_and(|rect| {
+            ctx.input(|input| input.pointer.latest_pos())
+                .is_some_and(|pos| rect.contains(pos))
+        });
         ctx.input(|input| {
             for event in &input.events {
                 if quit {
@@ -1310,6 +1383,7 @@ impl FoliokeyApp {
                         if self.prompt.is_none()
                             && self.selector.is_none()
                             && !self.print_dialog.open
+                            && !pointer_in_sidebar
                         {
                             if modifiers.ctrl {
                                 self.set_zoom(self.zoom * 1.15_f32.powf(delta.y * 0.25));
@@ -1525,6 +1599,14 @@ impl FoliokeyApp {
         match cmd {
             Command::Quit => *quit = true,
             Command::Help => self.show_help = !self.show_help,
+            Command::ToggleSidebar => {
+                self.show_sidebar = !self.show_sidebar;
+                self.status = if self.show_sidebar {
+                    "side pane on — choose a view from the dropdown".to_string()
+                } else {
+                    "side pane off".to_string()
+                };
+            }
             Command::OpenDocument => *open_dialog = true,
             Command::OpenRecent => {
                 self.suppress_next_text = true;
@@ -2767,15 +2849,19 @@ impl FoliokeyApp {
         self.update_selector_filter();
     }
 
-    fn open_bookmarks_selector(&mut self) {
-        let mut items = Vec::new();
-        for b in &self.bookmarks {
-            items.push(SelectorItem {
+    fn bookmark_items(&self) -> Vec<SelectorItem> {
+        self.bookmarks
+            .iter()
+            .map(|b| SelectorItem {
                 label: b.desc.clone(),
                 sub: format!("page {}", self.page_label(b.page as usize)),
                 action: SelectorAction::GotoBookmark(b.id),
-            });
-        }
+            })
+            .collect()
+    }
+
+    fn open_bookmarks_selector(&mut self) {
+        let items = self.bookmark_items();
         self.selector = Some(Selector {
             kind: SelectorKind::Bookmarks,
             title: "Bookmarks".to_string(),
@@ -2789,9 +2875,7 @@ impl FoliokeyApp {
         self.update_selector_filter();
     }
 
-    /// List every mark with its owning document. In delete mode Enter removes
-    /// the selected row instead of navigating to it.
-    fn open_marks_selector(&mut self, delete_mode: bool) {
+    fn mark_items(&self) -> Vec<SelectorItem> {
         let mut items = Vec::new();
         if let Ok(rows) = self.db.all_marks() {
             for (doc, mark) in rows {
@@ -2812,6 +2896,13 @@ impl FoliokeyApp {
                 });
             }
         }
+        items
+    }
+
+    /// List every mark with its owning document. In delete mode Enter removes
+    /// the selected row instead of navigating to it.
+    fn open_marks_selector(&mut self, delete_mode: bool) {
+        let items = self.mark_items();
         let empty = items.is_empty();
         self.selector = Some(Selector {
             kind: SelectorKind::Marks,
@@ -2839,25 +2930,31 @@ impl FoliokeyApp {
         self.open_highlights_selector_with(String::new(), 0);
     }
 
+    fn highlight_items(&self) -> Vec<SelectorItem> {
+        self.highlights
+            .iter()
+            .map(|h| {
+                let preview = if h.text.chars().count() > 90 {
+                    format!("{}…", h.text.chars().take(89).collect::<String>())
+                } else {
+                    h.text.clone()
+                };
+                SelectorItem {
+                    label: preview,
+                    sub: format!(
+                        "page {} · type {}",
+                        self.page_label(h.page as usize),
+                        h.kind
+                    ),
+                    action: SelectorAction::GotoHighlight(h.id),
+                }
+            })
+            .collect()
+    }
+
     /// Rebuild the `gh` list while preserving the user's filter and cursor.
     fn open_highlights_selector_with(&mut self, query: String, selected: usize) {
-        let mut items = Vec::new();
-        for h in &self.highlights {
-            let preview = if h.text.chars().count() > 90 {
-                format!("{}…", h.text.chars().take(89).collect::<String>())
-            } else {
-                h.text.clone()
-            };
-            items.push(SelectorItem {
-                label: preview,
-                sub: format!(
-                    "page {} · type {}",
-                    self.page_label(h.page as usize),
-                    h.kind
-                ),
-                action: SelectorAction::GotoHighlight(h.id),
-            });
-        }
+        let items = self.highlight_items();
         self.selector = Some(Selector {
             kind: SelectorKind::Highlights,
             title: "Highlights".to_string(),
@@ -2871,7 +2968,7 @@ impl FoliokeyApp {
         self.update_selector_filter();
     }
 
-    fn open_toc_selector(&mut self) {
+    fn toc_items(&self) -> Vec<SelectorItem> {
         let mut items = Vec::new();
         if let (Some(doc), Some(path)) = (&self.doc, &self.doc_path) {
             let (current_page, x_disp, _) = self.current_position();
@@ -2884,6 +2981,11 @@ impl FoliokeyApp {
                 });
             }
         }
+        items
+    }
+
+    fn open_toc_selector(&mut self) {
+        let items = self.toc_items();
         if items.is_empty() {
             self.status = "no table of contents in this document".to_string();
             return;
@@ -3060,6 +3162,17 @@ impl FoliokeyApp {
             }
             return;
         }
+        self.run_selector_action(action, open_dialog, quit);
+    }
+
+    /// Activate one list row. Shared by the modal selectors and the sidebar so
+    /// both navigate to exactly the same place.
+    fn run_selector_action(
+        &mut self,
+        action: SelectorAction,
+        open_dialog: &mut bool,
+        quit: &mut bool,
+    ) {
         match action {
             SelectorAction::OpenDoc(path) => {
                 if let Err(e) = self.open_document_with_history(&path) {
@@ -3101,18 +3214,39 @@ impl FoliokeyApp {
             if result.gen != self.doc_gen {
                 continue;
             }
-            self.pending_renders.remove(&result.key);
-            if result.dark_mode != self.dark_mode
+            let expected_scale = match result.kind {
+                RenderKind::Page => self.page_render_scale(result.page, ctx),
+                RenderKind::Thumbnail => self.thumbnail_render_scale(result.page, ctx),
+            };
+            let stale = result.dark_mode != self.dark_mode
                 || result.rotation != self.rotation
-                || (result.scale - self.page_render_scale(result.page, ctx)).abs() > f32::EPSILON
-            {
+                || (result.scale - expected_scale).abs() > f32::EPSILON;
+            let (pending, textures, order, limit, name) = match result.kind {
+                RenderKind::Page => (
+                    &mut self.pending_renders,
+                    &mut self.textures,
+                    &mut self.texture_order,
+                    MAX_CACHED_TEXTURES,
+                    "page",
+                ),
+                RenderKind::Thumbnail => (
+                    &mut self.pending_thumbnails,
+                    &mut self.thumbnail_textures,
+                    &mut self.thumbnail_order,
+                    MAX_CACHED_THUMBNAILS,
+                    "thumb",
+                ),
+            };
+            pending.remove(&result.key);
+            if stale {
                 continue;
             }
             match result.image {
                 Ok(image) => {
                     let handle = ctx.load_texture(
                         format!(
-                            "foliokey-page-{}-{}-{}-{}",
+                            "foliokey-{}-{}-{}-{}-{}",
+                            name,
                             result.gen,
                             result.page,
                             result.rotation,
@@ -3121,14 +3255,14 @@ impl FoliokeyApp {
                         image,
                         TextureOptions::LINEAR,
                     );
-                    self.textures.insert(result.key, handle);
-                    self.texture_order.retain(|&key| key != result.key);
-                    self.texture_order.push(result.key);
-                    while self.texture_order.len() > MAX_CACHED_TEXTURES {
-                        if let Some(old) = self.texture_order.first().copied() {
-                            self.textures.remove(&old);
+                    textures.insert(result.key, handle);
+                    order.retain(|&key| key != result.key);
+                    order.push(result.key);
+                    while order.len() > limit {
+                        if let Some(old) = order.first().copied() {
+                            textures.remove(&old);
                         }
-                        self.texture_order.remove(0);
+                        order.remove(0);
                     }
                 }
                 Err(e) => self.status = format!("render error: {e}"),
@@ -3191,9 +3325,21 @@ impl FoliokeyApp {
             self.save_annotations(format);
         }
 
-        self.viewport = ui.available_size();
+        if self.show_sidebar {
+            let panel_frame = egui::Frame::new().fill(self.status_bg()).inner_margin(8.0);
+            let response = egui::Panel::left("foliokey-side-pane")
+                .default_size(220.0)
+                .min_size(160.0)
+                .max_size(360.0)
+                .frame(panel_frame)
+                .show(ui, |ui| self.draw_sidebar(ui, &ctx));
+            self.sidebar_rect = Some(response.response.rect);
+        } else {
+            self.sidebar_rect = None;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
+            self.viewport = rect.size();
             ui.painter().rect_filled(rect, 0.0, self.ui_bg());
 
             let content_rect = Rect::from_min_max(
@@ -3268,11 +3414,178 @@ impl FoliokeyApp {
             gen: self.doc_gen,
             key,
             page,
+            kind: RenderKind::Page,
             scale,
             rotation: self.rotation,
             dark_mode: self.dark_mode,
             ctx: ctx.clone(),
         });
+    }
+
+    /// MuPDF scale for a sidebar thumbnail. The displayed width is fixed;
+    /// multiplying by `pixels_per_point` keeps the small image sharp on HiDPI
+    /// screens without inflating the main page cache.
+    fn thumbnail_render_scale(&self, page: usize, ctx: &egui::Context) -> f32 {
+        let (w, _) = self
+            .doc
+            .as_ref()
+            .map(|doc| doc.page_size_rotated(page, self.rotation))
+            .unwrap_or((612.0, 792.0));
+        let target_px = THUMBNAIL_WIDTH * ctx.pixels_per_point().max(0.25);
+        (target_px / w.max(1.0)).clamp(0.05, 1.0)
+    }
+
+    fn request_thumbnail_render(&mut self, page: usize, ctx: &egui::Context) {
+        if self.doc.is_none() {
+            return;
+        }
+        let scale = self.thumbnail_render_scale(page, ctx);
+        let key = texture_key(page, scale, self.rotation, self.dark_mode);
+        if self.thumbnail_textures.contains_key(&key) || !self.pending_thumbnails.insert(key) {
+            return;
+        }
+        let _ = self.render_tx.send(RenderMsg::RenderPage {
+            gen: self.doc_gen,
+            key,
+            page,
+            kind: RenderKind::Thumbnail,
+            scale,
+            rotation: self.rotation,
+            dark_mode: self.dark_mode,
+            ctx: ctx.clone(),
+        });
+    }
+
+    fn draw_sidebar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("foliokey-sidebar-mode")
+                .selected_text(self.sidebar_mode.label())
+                .show_ui(ui, |ui| {
+                    for mode in SidebarMode::ALL {
+                        ui.selectable_value(&mut self.sidebar_mode, mode, mode.label());
+                    }
+                });
+            if ui
+                .button("×")
+                .on_hover_text("hide side pane (Ctrl+B)")
+                .clicked()
+            {
+                self.show_sidebar = false;
+            }
+        });
+        ui.separator();
+        if self.doc.is_none() {
+            ui.label("Open a PDF to browse its pages and annotations.");
+            return;
+        }
+        match self.sidebar_mode {
+            SidebarMode::Thumbnails => self.draw_sidebar_thumbnails(ui, ctx),
+            SidebarMode::Annotations => {
+                let empty = "No highlights yet — select text, then h + a-z.";
+                let items = self.highlight_items();
+                self.draw_sidebar_items(ui, items, empty);
+            }
+            SidebarMode::Bookmarks => {
+                let empty = "No bookmarks yet — press b to add one here.";
+                let items = self.bookmark_items();
+                self.draw_sidebar_items(ui, items, empty);
+            }
+            SidebarMode::Marks => {
+                let empty = "No marks yet — press m + symbol to set one.";
+                let items = self.mark_items();
+                self.draw_sidebar_items(ui, items, empty);
+            }
+            SidebarMode::Toc => {
+                let empty = "This document has no table of contents.";
+                let items = self.toc_items();
+                self.draw_sidebar_items(ui, items, empty);
+            }
+        }
+    }
+
+    fn draw_sidebar_thumbnails(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(doc) = &self.doc else { return };
+        let page_count = doc.page_count;
+        let sizes: Vec<(f32, f32)> = (0..page_count)
+            .map(|page| doc.page_size_rotated(page, self.rotation))
+            .collect();
+        let current_page = self.current_position().0;
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (page, &(w, h)) in sizes.iter().enumerate() {
+                    let size = Vec2::new(THUMBNAIL_WIDTH, THUMBNAIL_WIDTH * h / w.max(1.0));
+                    let key = texture_key(
+                        page,
+                        self.thumbnail_render_scale(page, ctx),
+                        self.rotation,
+                        self.dark_mode,
+                    );
+                    let texture = self.thumbnail_textures.get(&key).cloned();
+                    let response = if let Some(texture) = texture {
+                        ui.add(
+                            egui::Image::new(&texture)
+                                .fit_to_exact_size(size)
+                                .sense(Sense::click()),
+                        )
+                    } else {
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        ui.painter().rect_filled(
+                            rect,
+                            2.0,
+                            Color32::from_gray(if self.dark_mode { 32 } else { 240 }),
+                        );
+                        response
+                    };
+                    if response.clicked() {
+                        self.navigate_to_page(page, 0.0);
+                    }
+                    if page == current_page {
+                        ui.painter().rect_stroke(
+                            response.rect,
+                            2.0,
+                            (2.0, Color32::from_rgb(255, 150, 50)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    let label = format!("{}  ({})", self.page_label(page), page + 1);
+                    if ui.selectable_label(page == current_page, label).clicked() {
+                        self.navigate_to_page(page, 0.0);
+                    }
+                    if ui.is_visible() {
+                        self.request_thumbnail_render(page, ctx);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+    }
+
+    fn draw_sidebar_items(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: Vec<SelectorItem>,
+        empty_message: &str,
+    ) {
+        if items.is_empty() {
+            ui.label(empty_message);
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for item in items {
+                    let label = format!("{}\n{}", item.label, item.sub);
+                    if ui.selectable_label(false, label).clicked() {
+                        let mut open_dialog = false;
+                        let mut quit = false;
+                        self.run_selector_action(item.action, &mut open_dialog, &mut quit);
+                        if quit {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                }
+            });
     }
 
     // ---------------------------------------------------------------- scrollbar
@@ -3892,6 +4205,7 @@ impl FoliokeyApp {
                     "u / <C-z>     undo annotation change",
                     "<C-r>/<C-y>   redo annotation change",
                     "/ / <C-f>     search",
+                    "<C-b>         toggle left side pane",
                     ":             command palette",
                     "?             toggle this help",
                     "q / <C-q>     quit",

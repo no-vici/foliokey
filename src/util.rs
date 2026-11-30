@@ -282,6 +282,7 @@ pub fn ensure_keymap() -> Result<()> {
     add("undo                <C-z>", "undo", "<C-z>", "");
     add("redo                <C-r>", "redo", "<C-r>", "");
     add("redo                <C-y>", "redo", "<C-y>", "");
+    add("toggle_sidebar      <C-b>", "toggle_sidebar", "<C-b>", "");
     add("command_palette     :", "command_palette", ":", "");
     add("command_palette     <S-:>", "command_palette", "<S-:>", "");
     add("help                ?", "help", "?", "");

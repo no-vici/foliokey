@@ -168,6 +168,7 @@ pub enum Command {
     ExportAnnotationsJson,
     ExportAnnotationsMarkdown,
     CommandPalette,
+    ToggleSidebar,
     Help,
     Quit,
 }
@@ -237,6 +238,7 @@ impl Command {
             "export_annotations_json" => Self::ExportAnnotationsJson,
             "export_annotations_markdown" => Self::ExportAnnotationsMarkdown,
             "command_palette" => Self::CommandPalette,
+            "toggle_sidebar" => Self::ToggleSidebar,
             "help" => Self::Help,
             "quit" => Self::Quit,
             _ => return None,
@@ -595,6 +597,15 @@ mod tests {
         assert_eq!(
             map.handle(stroke(Key::R, true, false), 0),
             Some((Command::Redo, 1))
+        );
+    }
+
+    #[test]
+    fn toggles_sidebar_with_ctrl_b() {
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::B, true, false), 0),
+            Some((Command::ToggleSidebar, 1))
         );
     }
 
