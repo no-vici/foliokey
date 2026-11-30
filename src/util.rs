@@ -236,6 +236,8 @@ pub fn ensure_keymap() -> Result<()> {
         "",
     );
     add("toggle_dark_mode    <f8>", "toggle_dark_mode", "<f8>", "");
+    add("rotate_cw           r", "rotate_cw", "r", "");
+    add("rotate_ccw          R", "rotate_ccw", "R", "");
     add(
         "cycle_page_layout   <S-v>",
         "cycle_page_layout",
@@ -258,6 +260,8 @@ pub fn ensure_keymap() -> Result<()> {
     add("delete_bookmark     db", "delete_bookmark", "db", "");
     add("set_mark            m", "set_mark", "m", "");
     add("goto_mark           `", "goto_mark", "`", "");
+    add("show_marks          gm", "show_marks", "gm", "");
+    add("delete_mark         dm", "delete_mark", "dm", "");
     add(
         "add_highlight       h <enter>",
         "add_highlight",

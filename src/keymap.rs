@@ -134,6 +134,8 @@ pub enum Command {
     FitWidthNoMargins,
     ToggleFullscreen,
     ToggleDarkMode,
+    RotateCw,
+    RotateCcw,
     CyclePageLayout,
     SinglePage,
     DualPageEvenLeft,
@@ -152,6 +154,8 @@ pub enum Command {
     DeleteBookmark,
     SetMark,
     GotoMark,
+    ShowMarks,
+    DeleteMark,
     AddHighlight,
     /// `h` followed by a letter: label the current selection immediately.
     HighlightLabeled(char),
@@ -201,6 +205,8 @@ impl Command {
             "fit_width_no_margins" => Self::FitWidthNoMargins,
             "toggle_fullscreen" => Self::ToggleFullscreen,
             "toggle_dark_mode" => Self::ToggleDarkMode,
+            "rotate_cw" => Self::RotateCw,
+            "rotate_ccw" => Self::RotateCcw,
             "cycle_page_layout" => Self::CyclePageLayout,
             "single_page" => Self::SinglePage,
             "dual_page_even_left" => Self::DualPageEvenLeft,
@@ -219,6 +225,8 @@ impl Command {
             "delete_bookmark" => Self::DeleteBookmark,
             "set_mark" => Self::SetMark,
             "goto_mark" => Self::GotoMark,
+            "show_marks" => Self::ShowMarks,
+            "delete_mark" => Self::DeleteMark,
             "add_highlight" => Self::AddHighlight,
             "show_highlights" => Self::ShowHighlights,
             "show_all_highlights" => Self::ShowAllHighlights,
@@ -498,6 +506,16 @@ mod tests {
             map.handle(stroke(Key::F8, false, false), 0),
             Some((Command::ToggleDarkMode, 1))
         );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::R, false, false), 0),
+            Some((Command::RotateCw, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::R, false, true), 0),
+            Some((Command::RotateCcw, 1))
+        );
 
         assert_eq!(
             map.handle(stroke(Key::End, false, false), 0),
@@ -544,6 +562,19 @@ mod tests {
         assert_eq!(
             map.handle(stroke(Key::H, false, true), 0),
             Some((Command::ShowAllHighlights, 1))
+        );
+
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::G, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::M, false, false), 0),
+            Some((Command::ShowMarks, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert!(map.handle(stroke(Key::D, false, false), 0).is_none());
+        assert_eq!(
+            map.handle(stroke(Key::M, false, false), 0),
+            Some((Command::DeleteMark, 1))
         );
 
         let mut map = Keymap::parse(include_str!("../config/keys.config"));

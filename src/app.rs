@@ -15,7 +15,11 @@ use nucleo::{Config, Matcher};
 
 use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
-use crate::pdf::{apply_dark_mode, PdfDocument, RectPoints, SearchHit, SelectableChar, Word};
+use crate::pdf::{
+    apply_dark_mode, is_case_sensitive_query, normalize_rotation, rotate_point,
+    search_text_matches, unrotate_point, PdfDocument, RectPoints, SearchHit, SelectableChar, Word,
+};
+use crate::print::PrintDialog;
 use crate::util::{
     checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, save_dark_mode,
     title_from_path,
@@ -68,6 +72,16 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("toggle_fullscreen", "<f11>", Command::ToggleFullscreen),
     ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
     (
+        "rotate_cw",
+        "r · rotate page 90° clockwise",
+        Command::RotateCw,
+    ),
+    (
+        "rotate_ccw",
+        "R · rotate page 90° counterclockwise",
+        Command::RotateCcw,
+    ),
+    (
         "cycle_page_layout",
         "<S-v> · cycle single / odd-left / even-left",
         Command::CyclePageLayout,
@@ -117,6 +131,12 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     ("set_mark", "m + symbol", Command::SetMark),
     ("goto_mark", "` + symbol", Command::GotoMark),
+    ("show_marks", "gm · marks in all files", Command::ShowMarks),
+    (
+        "delete_mark",
+        "dm · choose a mark to delete",
+        Command::DeleteMark,
+    ),
     (
         "add_highlight",
         "select text, then h + a-z",
@@ -178,135 +198,6 @@ struct Prompt {
     text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrintRangeMode {
-    All,
-    Current,
-    Range,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrintPaper {
-    Default,
-    A3,
-    A4,
-    A5,
-    B5,
-    Letter,
-    Legal,
-}
-
-impl PrintPaper {
-    fn cups(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::A3 => Some("A3"),
-            Self::A4 => Some("A4"),
-            Self::A5 => Some("A5"),
-            Self::B5 => Some("B5"),
-            Self::Letter => Some("Letter"),
-            Self::Legal => Some("Legal"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrintOrientation {
-    Portrait,
-    Landscape,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrintSides {
-    OneSided,
-    LongEdge,
-    ShortEdge,
-}
-
-impl PrintSides {
-    fn cups(self) -> &'static str {
-        match self {
-            Self::OneSided => "one-sided",
-            Self::LongEdge => "two-sided-long-edge",
-            Self::ShortEdge => "two-sided-short-edge",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrintPageSet {
-    All,
-    Odd,
-    Even,
-}
-
-impl PrintPageSet {
-    fn cups(self) -> Option<&'static str> {
-        match self {
-            Self::All => None,
-            Self::Odd => Some("odd"),
-            Self::Even => Some("even"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrintScale {
-    None,
-    Shrink,
-    Fit,
-    Custom,
-}
-
-#[derive(Clone, Debug)]
-struct PrintDialog {
-    open: bool,
-    printers: Vec<String>,
-    selected: usize,
-    default_printer: Option<String>,
-    mode: PrintRangeMode,
-    range: String,
-    page_set: PrintPageSet,
-    copies: u32,
-    collate: bool,
-    reverse: bool,
-    paper: PrintPaper,
-    orientation: PrintOrientation,
-    sides: PrintSides,
-    number_up: u32,
-    scale: PrintScale,
-    scale_percent: u32,
-    auto_rotate: bool,
-    use_document_size: bool,
-    error: Option<String>,
-}
-
-impl Default for PrintDialog {
-    fn default() -> Self {
-        Self {
-            open: false,
-            printers: Vec::new(),
-            selected: 0,
-            default_printer: None,
-            mode: PrintRangeMode::All,
-            range: String::new(),
-            page_set: PrintPageSet::All,
-            copies: 1,
-            collate: false,
-            reverse: false,
-            paper: PrintPaper::Default,
-            orientation: PrintOrientation::Portrait,
-            sides: PrintSides::OneSided,
-            number_up: 1,
-            scale: PrintScale::None,
-            scale_percent: 100,
-            auto_rotate: true,
-            use_document_size: false,
-            error: None,
-        }
-    }
-}
-
 enum RenderMsg {
     OpenDoc {
         gen: u64,
@@ -318,6 +209,7 @@ enum RenderMsg {
         page: usize,
         /// Effective MuPDF scale: logical zoom multiplied by pixels per point.
         scale: f32,
+        rotation: u16,
         dark_mode: bool,
         ctx: egui::Context,
     },
@@ -328,6 +220,7 @@ struct RenderResult {
     key: u64,
     page: usize,
     scale: f32,
+    rotation: u16,
     dark_mode: bool,
     image: Result<ColorImage, String>,
 }
@@ -353,6 +246,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     key,
                     page,
                     scale,
+                    rotation,
                     dark_mode,
                     ctx,
                 } => {
@@ -361,12 +255,16 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     }
                     let image = match &worker_doc {
                         Some(doc) => {
+                            let (w0, h0) = doc.page_size(page);
                             let image_regions = if dark_mode {
                                 doc.image_regions(page)
+                                    .into_iter()
+                                    .map(|r| r.rotated(w0, h0, rotation))
+                                    .collect()
                             } else {
                                 Vec::new()
                             };
-                            doc.render_rgba(page, scale)
+                            doc.render_rgba_with_rotation(page, scale, rotation)
                                 .map(|(mut rgba, w, h)| {
                                     let w = w as usize;
                                     let h = h as usize;
@@ -391,6 +289,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                             key,
                             page,
                             scale,
+                            rotation,
                             dark_mode,
                             image,
                         })
@@ -411,6 +310,7 @@ enum SelectorKind {
     Recent,
     Bookmarks,
     Highlights,
+    Marks,
     Commands,
     Toc,
 }
@@ -420,6 +320,12 @@ enum SelectorAction {
     OpenDoc(PathBuf),
     GotoBookmark(i64),
     GotoHighlight(i64),
+    /// `doc_id` is the document that owns the mark, even when it is not the
+    /// currently open one; `dm` must delete from that exact document.
+    GotoMark {
+        doc_id: Option<i64>,
+        symbol: String,
+    },
     GotoLocation(PathBuf, usize, f32, f32),
     RunCommand(Command),
 }
@@ -434,6 +340,8 @@ struct SelectorItem {
 struct Selector {
     kind: SelectorKind,
     title: String,
+    /// `dm` opens the same list in confirmation mode: Enter deletes the mark.
+    delete_mode: bool,
     query: String,
     items: Vec<SelectorItem>,
     order: Vec<usize>,
@@ -530,6 +438,7 @@ enum UndoOp {
     /// One `h<label>` on a multi-page selection creates one DB row per page;
     /// keep them in a single history entry so `u` removes the whole highlight.
     HighlightsAdded(i64, Vec<Highlight>),
+    MarkDeleted(i64, Mark),
 }
 
 impl UndoOp {
@@ -538,7 +447,8 @@ impl UndoOp {
             Self::BookmarkAdded(id, _)
             | Self::BookmarkDeleted(id, _)
             | Self::HighlightDeleted(id, _)
-            | Self::HighlightsAdded(id, _) => *id,
+            | Self::HighlightsAdded(id, _)
+            | Self::MarkDeleted(id, _) => *id,
         }
     }
 }
@@ -557,6 +467,7 @@ struct HistoryEntry {
     x: f32,
     y: f32,
     zoom: f32,
+    rotation: u16,
 }
 
 pub struct FoliokeyApp {
@@ -566,6 +477,8 @@ pub struct FoliokeyApp {
     doc_id: Option<i64>,
     doc_path: Option<PathBuf>,
     doc_mtime: Option<SystemTime>,
+    /// Paths sent by macOS `application:openFiles:` (Finder double-click).
+    external_open_rx: Receiver<PathBuf>,
     last_reload_check: Instant,
 
     // Cached geometry: rebuilt only on open/zoom, not every frame.
@@ -578,6 +491,8 @@ pub struct FoliokeyApp {
     page_row_height: Vec<f32>,
     page_layout: PageLayout,
     total_doc_height: f32,
+    /// Quarter-turn applied only at display boundaries; annotations stay 0°.
+    rotation: u16,
 
     // Background MuPDF rendering.
     doc_gen: u64,
@@ -637,7 +552,7 @@ pub struct FoliokeyApp {
 }
 
 impl FoliokeyApp {
-    pub fn new(initial_file: Option<PathBuf>) -> Result<Self> {
+    pub fn new(initial_file: Option<PathBuf>, external_open_rx: Receiver<PathBuf>) -> Result<Self> {
         ensure_keymap()?;
         ensure_prefs()?;
         let dark_mode = load_dark_mode();
@@ -650,6 +565,7 @@ impl FoliokeyApp {
             doc_id: None,
             doc_path: None,
             doc_mtime: None,
+            external_open_rx,
             last_reload_check: Instant::now(),
             page_tops: Vec::new(),
             page_scaled_sizes: Vec::new(),
@@ -658,6 +574,7 @@ impl FoliokeyApp {
             page_row_height: Vec::new(),
             page_layout: PageLayout::Single,
             total_doc_height: 0.0,
+            rotation: 0,
             doc_gen: 0,
             render_tx,
             render_rx,
@@ -745,7 +662,9 @@ impl FoliokeyApp {
         self.page_group_width.reserve(doc.page_count);
         self.page_row_height.reserve(doc.page_count);
         let page_count = doc.page_count;
-        let sizes: Vec<(f32, f32)> = (0..page_count).map(|p| doc.page_size(p)).collect();
+        let sizes: Vec<(f32, f32)> = (0..page_count)
+            .map(|p| doc.page_size_rotated(p, self.rotation))
+            .collect();
         let mut top = 0.0;
 
         let push_page =
@@ -818,6 +737,33 @@ impl FoliokeyApp {
             Pos2::new(x, top - self.offset_y),
             Vec2::new(w, h),
         ))
+    }
+
+    /// Convert a 0° PDF point into the currently displayed page space.
+    fn display_point(&self, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let Some(doc) = &self.doc else {
+            return (x, y);
+        };
+        let (w, h) = doc.page_size(page);
+        rotate_point(x, y, w, h, self.rotation)
+    }
+
+    /// Convert a displayed point back into the 0° PDF space used by the DB.
+    fn document_point(&self, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let Some(doc) = &self.doc else {
+            return (x, y);
+        };
+        let (w, h) = doc.page_size_rotated(page, self.rotation);
+        unrotate_point(x, y, w, h, self.rotation)
+    }
+
+    /// Rotate a 0° annotation box into display space for overlays/hit-testing.
+    fn display_rect(&self, page: usize, r: &RectPoints) -> RectPoints {
+        let Some(doc) = &self.doc else {
+            return r.clone();
+        };
+        let (w, h) = doc.page_size(page);
+        r.rotated(w, h, self.rotation)
     }
 
     fn page_at_y(&self, y: f32) -> usize {
@@ -910,6 +856,7 @@ impl FoliokeyApp {
             x,
             y,
             zoom: self.zoom,
+            rotation: self.rotation,
         }
     }
 
@@ -919,6 +866,7 @@ impl FoliokeyApp {
             && (a.x - b.x).abs() < 1.0
             && (a.y - b.y).abs() < 1.0
             && (a.zoom - b.zoom).abs() < 0.01
+            && a.rotation == b.rotation
     }
 
     fn push_history(&mut self, entry: HistoryEntry) {
@@ -974,15 +922,16 @@ impl FoliokeyApp {
                 return;
             }
         }
-        let x = if x.is_nan() {
+        let (x, y) = if x.is_nan() {
             let (w, _) = self
                 .doc
                 .as_ref()
-                .map(|d| d.page_size(page))
+                .map(|d| d.page_size_rotated(page, self.rotation))
                 .unwrap_or((612.0, 792.0));
-            w / 2.0
+            (w / 2.0, self.display_point(page, 0.0, y).1)
         } else {
-            x
+            // Bookmarks, marks and link destinations are stored in 0° space.
+            self.display_point(page, x, y)
         };
         self.scroll_to(page, x, y);
         self.finish_navigation();
@@ -1018,6 +967,7 @@ impl FoliokeyApp {
             }
         }
         self.zoom = entry.zoom;
+        self.rotation = entry.rotation;
         self.rebuild_layout();
         self.clear_render_cache();
         self.scroll_to(entry.page, entry.x, entry.y);
@@ -1061,6 +1011,26 @@ impl FoliokeyApp {
         self.clamp_scroll();
     }
 
+    /// Rotate the displayed page while keeping the same PDF point under the
+    /// top-centre of the viewport. The stored annotations stay at 0°.
+    fn rotate_by(&mut self, delta: i16) {
+        if self.doc.is_none() {
+            self.status = "no document open".to_string();
+            return;
+        }
+        let (page, x_disp, y_disp) = self.current_position();
+        let (x_doc, y_doc) = self.document_point(page, x_disp, y_disp);
+        self.remember_current();
+        let next = (self.rotation as i16 + delta).rem_euclid(360) as u16;
+        self.rotation = normalize_rotation(next);
+        self.rebuild_layout();
+        self.clear_render_cache();
+        let (x_disp, y_disp) = self.display_point(page, x_doc, y_doc);
+        self.scroll_to(page, x_disp, y_disp);
+        self.finish_navigation();
+        self.status = format!("rotated {}°", self.rotation);
+    }
+
     /// Switch page layout while keeping the same page and vertical position.
     /// The row is re-centred horizontally so the new arrangement is obvious;
     /// textures depend on render resolution, not on page arrangement.
@@ -1099,6 +1069,9 @@ impl FoliokeyApp {
         self.doc_path = Some(path.to_path_buf());
         self.doc_mtime = Self::file_mtime(&path);
         self.last_reload_check = Instant::now();
+        // Rotation is a per-session view setting; a newly opened file starts
+        // upright. Reloads restore the previous angle explicitly.
+        self.rotation = 0;
         self.zoom = saved
             .as_ref()
             .map(|d| d.zoom as f32)
@@ -1165,12 +1138,15 @@ impl FoliokeyApp {
 
         let (page, x, y) = self.current_position();
         let zoom = self.zoom;
+        let rotation = self.rotation;
         if let Ok(sum) = checksum(&path) {
             let _ = self.db.refresh_checksum(&path, &sum);
         }
         match self.open_document(&path) {
             Ok(()) => {
                 self.doc_mtime = Some(mtime);
+                self.rotation = rotation;
+                self.rebuild_layout();
                 self.set_zoom(zoom);
                 self.scroll_to(page, x, y);
                 self.clamp_scroll();
@@ -1635,7 +1611,7 @@ impl FoliokeyApp {
             Command::FitWidth => {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
-                    let (w, _) = doc.page_size(page);
+                    let (w, _) = doc.page_size_rotated(page, self.rotation);
                     let group_w = self
                         .page_group_width
                         .get(page)
@@ -1649,9 +1625,21 @@ impl FoliokeyApp {
             Command::FitWidthNoMargins => {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
-                    if let Ok((x0, _, x1, _)) = doc.content_bounds(page) {
+                    if let Ok(bounds) = doc.content_bounds(page) {
+                        let bounds = RectPoints {
+                            x0: bounds.0,
+                            y0: bounds.1,
+                            x1: bounds.2,
+                            y1: bounds.3,
+                        }
+                        .rotated(
+                            doc.page_size(page).0,
+                            doc.page_size(page).1,
+                            self.rotation,
+                        );
+                        let (x0, x1) = (bounds.x0, bounds.x1);
                         let content_w = (x1 - x0).max(1.0);
-                        let (full_w, _) = doc.page_size(page);
+                        let (full_w, _) = doc.page_size_rotated(page, self.rotation);
                         let group_w = self
                             .page_group_width
                             .get(page)
@@ -1682,6 +1670,8 @@ impl FoliokeyApp {
                     "dark mode off".to_string()
                 };
             }
+            Command::RotateCw => self.rotate_by(90),
+            Command::RotateCcw => self.rotate_by(-90),
             Command::CyclePageLayout => {
                 let next = self.page_layout.next();
                 self.set_page_layout(next);
@@ -1715,7 +1705,8 @@ impl FoliokeyApp {
                     self.search.current = (self.search.current + len - (n % len)) % len;
                 }
                 let hit = self.search.hits[self.search.current].clone();
-                self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
+                let y = self.display_point(hit.page, 0.0, hit.rect.y0).1.max(0.0) - 40.0;
+                self.navigate_to_page(hit.page, y);
                 self.status = format!(
                     "search '{}' {}/{}",
                     self.search.query,
@@ -1755,6 +1746,14 @@ impl FoliokeyApp {
                     label: "goto mark:",
                     text: String::new(),
                 });
+            }
+            Command::ShowMarks => {
+                self.suppress_next_text = true;
+                self.open_marks_selector(false);
+            }
+            Command::DeleteMark => {
+                self.suppress_next_text = true;
+                self.open_marks_selector(true);
             }
             Command::AddHighlight => {
                 self.suppress_next_text = true;
@@ -1799,98 +1798,9 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- prompts
 
-    /// Validate a CUPS page range such as `1-3,5` against the document length.
-    fn parse_page_range(text: &str, page_count: usize) -> Option<String> {
-        if text.is_empty() || text.eq_ignore_ascii_case("all") {
-            return Some(String::new());
-        }
-        for part in text.split(',') {
-            let part = part.trim();
-            if part.is_empty() {
-                return None;
-            }
-            let mut nums = part.split('-');
-            let start = nums.next()?.parse::<usize>().ok()?;
-            let end = match nums.next() {
-                Some(value) => value.parse::<usize>().ok()?,
-                None => start,
-            };
-            if nums.next().is_some() || start == 0 || end == 0 || start > end || end > page_count {
-                return None;
-            }
-        }
-        Some(text.to_string())
-    }
-
-    fn cups_printers() -> (Vec<String>, Option<String>) {
-        let mut printers = Vec::new();
-        if let Ok(output) = std::process::Command::new("lpstat").arg("-p").output() {
-            if let Ok(text) = String::from_utf8(output.stdout) {
-                for line in text.lines() {
-                    if let Some(rest) = line.strip_prefix("printer ") {
-                        if let Some(name) = rest.split_whitespace().next() {
-                            if !name.is_empty() {
-                                printers.push(name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let default = std::process::Command::new("lpstat")
-            .arg("-d")
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|text| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix("system default destination:"))
-                    .map(|name| name.trim().to_string())
-                    .filter(|name| !name.is_empty())
-            });
-
-        if let Some(name) = &default {
-            if !printers.contains(name) {
-                printers.insert(0, name.clone());
-            } else {
-                printers.sort_by_key(|p| p != name);
-            }
-        } else {
-            printers.sort();
-        }
-        printers.dedup();
-        (printers, default)
-    }
-
     fn open_print_dialog(&mut self) {
-        let (printers, default) = Self::cups_printers();
-        let selected = default
-            .as_ref()
-            .and_then(|name| printers.iter().position(|p| p == name))
-            .unwrap_or(0);
         let current_page = self.current_position().0 + 1;
-        self.print_dialog = PrintDialog {
-            open: true,
-            printers,
-            selected,
-            default_printer: default,
-            mode: PrintRangeMode::All,
-            range: current_page.to_string(),
-            page_set: PrintPageSet::All,
-            copies: 1,
-            collate: false,
-            reverse: false,
-            paper: PrintPaper::Default,
-            orientation: PrintOrientation::Portrait,
-            sides: PrintSides::OneSided,
-            number_up: 1,
-            scale: PrintScale::None,
-            scale_percent: 100,
-            auto_rotate: true,
-            use_document_size: false,
-            error: None,
-        };
+        self.print_dialog.open_for_page(current_page);
     }
 
     fn submit_print_dialog(&mut self) {
@@ -1898,124 +1808,14 @@ impl FoliokeyApp {
             self.status = "no document open".to_string();
             return;
         };
-        let dialog = self.print_dialog.clone();
-        let Some(printer) = dialog.printers.get(dialog.selected).cloned() else {
-            self.print_dialog.error = Some("no printer selected".to_string());
-            return;
-        };
         let page_count = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
-        let range = match dialog.mode {
-            PrintRangeMode::All => String::new(),
-            PrintRangeMode::Current => (self.current_position().0 + 1).to_string(),
-            PrintRangeMode::Range => {
-                if dialog.range.trim().is_empty() {
-                    self.print_dialog.error = Some("enter a page range".to_string());
-                    return;
-                }
-                match Self::parse_page_range(&dialog.range, page_count) {
-                    Some(range) => range,
-                    None => {
-                        self.print_dialog.error =
-                            Some(format!("invalid range (1-{})", page_count.max(1)));
-                        return;
-                    }
-                }
-            }
-        };
-        if dialog.copies == 0 || dialog.copies > 99 {
-            self.print_dialog.error = Some("copies must be 1-99".to_string());
-            return;
-        }
-        if dialog.number_up == 0 || dialog.number_up > 9 {
-            self.print_dialog.error = Some("pages per sheet must be 1-9".to_string());
-            return;
-        }
-        if dialog.scale_percent < 10 || dialog.scale_percent > 400 {
-            self.print_dialog.error = Some("scale must be 10-400%".to_string());
-            return;
-        }
-
-        // Translate the dialog options into CUPS job options. Sending the
-        // original PDF to `lp` keeps vector output and lets the print filters
-        // handle paper size, duplexing, scaling and number-up.
-        let mut opts: Vec<String> = Vec::new();
-        if let Some(media) = dialog.paper.cups() {
-            opts.push(format!("media={media}"));
-        }
-        if dialog.use_document_size {
-            if let Some(doc) = &self.doc {
-                let (mut width, mut height) = doc.page_size(0);
-                let landscape = dialog.orientation == PrintOrientation::Landscape
-                    || (dialog.auto_rotate && width > height);
-                if landscape && width < height {
-                    std::mem::swap(&mut width, &mut height);
-                }
-                if width > 0.0 && height > 0.0 {
-                    let w_mm = (width * 25.4 / 72.0).round() as u32;
-                    let h_mm = (height * 25.4 / 72.0).round() as u32;
-                    if w_mm > 0 && h_mm > 0 {
-                        opts.push(format!("media=Custom.{w_mm}x{h_mm}mm"));
-                    }
-                }
-            }
-        }
-        let landscape = dialog.orientation == PrintOrientation::Landscape
-            || (dialog.auto_rotate
-                && self
-                    .doc
-                    .as_ref()
-                    .is_some_and(|doc| doc.page_size(0).0 > doc.page_size(0).1));
-        if landscape {
-            opts.push("landscape".to_string());
-        }
-        opts.push(format!("sides={}", dialog.sides.cups()));
-        if let Some(page_set) = dialog.page_set.cups() {
-            opts.push(format!("page-set={page_set}"));
-        }
-        if dialog.collate {
-            opts.push("collate=true".to_string());
-        }
-        if dialog.reverse {
-            opts.push("outputorder=reverse".to_string());
-        }
-        if dialog.number_up > 1 {
-            opts.push(format!("number-up={}", dialog.number_up));
-            opts.push("number-up-layout=lrtb".to_string());
-        }
-        match dialog.scale {
-            // CUPS exposes one "fit to page" behaviour; both xreader-style
-            // shrink and fit map onto it.
-            PrintScale::Shrink | PrintScale::Fit => opts.push("fit-to-page".to_string()),
-            PrintScale::Custom => opts.push(format!("scaling={}", dialog.scale_percent)),
-            PrintScale::None => {}
-        }
-
-        let mut cmd = std::process::Command::new("lp");
-        cmd.arg("-n")
-            .arg(dialog.copies.to_string())
-            .arg("-d")
-            .arg(&printer);
-        if !range.is_empty() {
-            cmd.arg("-P").arg(&range);
-        }
-        for opt in opts {
-            cmd.arg("-o").arg(opt);
-        }
-        cmd.arg(path);
-        match cmd.spawn() {
-            Ok(_) => {
-                self.print_dialog.open = false;
-                self.print_dialog.error = None;
-                self.status = format!(
-                    "printing to {} · {} copy(s) · pages {} · {} · {}",
-                    printer,
-                    dialog.copies,
-                    if range.is_empty() { "all" } else { &range },
-                    dialog.paper.cups().unwrap_or("printer default"),
-                    dialog.sides.cups()
-                );
-            }
-            Err(e) => self.print_dialog.error = Some(format!("print failed: {e}")),
+        let current_page = self.current_position().0 + 1;
+        let first_page_size = self.doc.as_ref().map(|doc| doc.page_size(0));
+        if let Some(status) =
+            self.print_dialog
+                .submit(&path, current_page, page_count, first_page_size)
+        {
+            self.status = status;
         }
     }
 
@@ -2045,7 +1845,8 @@ impl FoliokeyApp {
             }
             PromptKind::Bookmark => {
                 if let Some(id) = self.doc_id {
-                    let (page, x, y) = self.current_position();
+                    let (page, x_disp, y_disp) = self.current_position();
+                    let (x, y) = self.document_point(page, x_disp, y_disp);
                     let desc = if !text.is_empty() {
                         text
                     } else {
@@ -2073,7 +1874,8 @@ impl FoliokeyApp {
             PromptKind::SetMark => {
                 if let Some(symbol) = text.chars().next() {
                     if let Some(id) = self.doc_id {
-                        let (page, x, y) = self.current_position();
+                        let (page, x_disp, y_disp) = self.current_position();
+                        let (x, y) = self.document_point(page, x_disp, y_disp);
                         let s = symbol.to_string();
                         match self.db.set_mark(id, &s, page as i32, x, y, self.zoom) {
                             Ok(_) => {
@@ -2098,31 +1900,52 @@ impl FoliokeyApp {
     }
 
     fn goto_mark(&mut self, symbol: char) {
-        let Some(id) = self.doc_id else { return };
         let s = symbol.to_string();
-        if let Ok(Some(mark)) = self.db.find_mark(id, &s) {
-            self.navigate_to(mark.page as usize, mark.x, mark.y);
-            self.status = format!("jumped to mark {s}");
-            return;
+        if let Some(id) = self.doc_id {
+            let exists = self.db.find_mark(id, &s).ok().flatten().is_some();
+            if exists && self.goto_mark_in(id, &s) {
+                return;
+            }
         }
         if symbol.is_ascii_uppercase() {
-            if let Ok(Some((other_id, mark))) = self.db.find_doc_with_mark(&s) {
-                if let Some(record) = self.db.document_by_id(other_id).ok().flatten() {
-                    let path = PathBuf::from(&record.path);
-                    if path.exists() {
-                        self.remember_current();
-                        if self.open_document(&path).is_ok() {
-                            self.set_zoom(mark.zoom);
-                            self.scroll_to(mark.page as usize, mark.x, mark.y);
-                            self.finish_navigation();
-                            self.status = format!("jumped to global mark {s}");
-                            return;
-                        }
-                    }
+            if let Ok(Some((other_id, _))) = self.db.find_doc_with_mark(&s) {
+                if self.goto_mark_in(other_id, &s) {
+                    return;
                 }
             }
         }
         self.status = format!("mark {s} not found");
+    }
+
+    /// Jump to a mark in its owning document. Returns false when the row or
+    /// its file is gone, so callers can try the next candidate.
+    fn goto_mark_in(&mut self, doc_id: i64, symbol: &str) -> bool {
+        let Ok(Some(mark)) = self.db.find_mark(doc_id, symbol) else {
+            return false;
+        };
+        let Some(record) = self.db.document_by_id(doc_id).ok().flatten() else {
+            return false;
+        };
+        let path = PathBuf::from(&record.path);
+        if !path.exists() {
+            self.status = format!("mark {symbol} points to a missing file");
+            return false;
+        }
+        self.remember_current();
+        if self.doc_path.as_deref() != Some(path.as_path()) && self.open_document(&path).is_err() {
+            self.status = format!("could not open document for mark {symbol}");
+            return false;
+        }
+        self.set_zoom(mark.zoom);
+        let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
+        self.scroll_to(mark.page as usize, x, y);
+        self.finish_navigation();
+        self.status = if self.doc_id == Some(doc_id) {
+            format!("jumped to mark {symbol}")
+        } else {
+            format!("jumped to global mark {symbol} · {}", record.title)
+        };
+        true
     }
 
     fn run_search(&mut self, query: &str) -> Result<()> {
@@ -2130,14 +1953,18 @@ impl FoliokeyApp {
             self.status = "no document open".to_string();
             return Ok(());
         };
-        let hits = doc.search(query, 256)?;
+        let mut hits = doc.search(query, 256)?;
+        if is_case_sensitive_query(query) {
+            hits.retain(|hit| search_text_matches(&hit.text, query));
+        }
         self.search = SearchState {
             query: query.to_string(),
             current: 0,
             hits,
         };
         if let Some(hit) = self.search.hits.first().cloned() {
-            self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
+            let y = self.display_point(hit.page, 0.0, hit.rect.y0).1.max(0.0) - 40.0;
+            self.navigate_to_page(hit.page, y);
         }
         self.status = format!("{} result(s) for '{}'", self.search.hits.len(), query);
         Ok(())
@@ -2147,6 +1974,14 @@ impl FoliokeyApp {
 
     fn point_in_page(pos: Pos2, prect: Rect, zoom: f32) -> Pos2 {
         Pos2::new((pos.x - prect.min.x) / zoom, (pos.y - prect.min.y) / zoom)
+    }
+
+    /// Pointer position expressed in the PDF's unrotated point space. All text
+    /// extraction, link boxes and stored annotations use that space.
+    fn page_point(&self, pos: Pos2, prect: Rect, page: usize) -> Pos2 {
+        let p = Self::point_in_page(pos, prect, self.zoom);
+        let (x, y) = self.document_point(page, p.x, p.y);
+        Pos2::new(x, y)
     }
 
     /// Find the word under a point, with a small tolerance so clicking the
@@ -2257,9 +2092,13 @@ impl FoliokeyApp {
             .copied()
             .unwrap_or((rect.width(), rect.height()));
         let clamped = Pos2::new(point.x.clamp(0.0, w), point.y.clamp(0.0, h));
+        let (x, y) = self.document_point(page, clamped.x, clamped.y);
+        let clamped_doc = Pos2::new(x, y);
+        let (x, y) = self.document_point(page, point.x, point.y);
+        let point_doc = Pos2::new(x, y);
         let index = self
-            .char_index_at(page, clamped)
-            .or_else(|| self.char_index_at(page, point))?;
+            .char_index_at(page, clamped_doc)
+            .or_else(|| self.char_index_at(page, point_doc))?;
         Some((page, index))
     }
 
@@ -2605,12 +2444,36 @@ impl FoliokeyApp {
         self.status = "highlight deleted from list · u to undo · dh again".to_string();
     }
 
+    /// Delete a mark from the document that actually owns it, not from the
+    /// currently open document.
+    fn delete_mark_in(&mut self, doc_id: i64, symbol: &str, query: String, selected: usize) {
+        let Some(mark) = self.db.find_mark(doc_id, symbol).ok().flatten() else {
+            self.status = format!("mark {symbol} not found");
+            return;
+        };
+        if let Err(e) = self.db.delete_mark(doc_id, symbol) {
+            self.status = format!("delete failed: {e}");
+            return;
+        }
+        let undo_mark = mark.clone();
+        self.record_undo_for(doc_id, |_| UndoOp::MarkDeleted(doc_id, undo_mark));
+        self.reload_annotations().ok();
+        self.open_marks_selector(true);
+        if let Some(sel) = &mut self.selector {
+            sel.query = query;
+            sel.selected = selected;
+        }
+        self.update_selector_filter();
+        self.status = format!("mark {symbol} deleted from its document");
+    }
+
     fn delete_nearest_bookmark(&mut self) {
         let (page, _, y) = self.current_position();
         let mut best: Option<(f64, i64)> = None;
         for b in &self.bookmarks {
             if b.page as usize == page {
-                let d = (b.y - y).abs() as f64;
+                let b_y = self.display_point(page, b.x, b.y).1;
+                let d = (b_y - y).abs() as f64;
                 if best.map(|(bd, _)| d < bd).unwrap_or(true) {
                     best = Some((d, b.id));
                 }
@@ -2632,9 +2495,12 @@ impl FoliokeyApp {
     // ------------------------------------------------------ annotation history
 
     fn record_undo(&mut self, make: impl FnOnce(i64) -> UndoOp) {
-        let Some(doc_id) = self.doc_id else {
-            return;
-        };
+        if let Some(doc_id) = self.doc_id {
+            self.record_undo_for(doc_id, make);
+        }
+    }
+
+    fn record_undo_for(&mut self, doc_id: i64, make: impl FnOnce(i64) -> UndoOp) {
         self.undo_stack.push(make(doc_id));
         self.redo_stack.clear();
         if self.undo_stack.len() > 100 {
@@ -2668,6 +2534,13 @@ impl FoliokeyApp {
                     } else {
                         self.db.delete_highlight(h.id)?;
                     }
+                }
+            }
+            UndoOp::MarkDeleted(_, mark) => {
+                if original {
+                    self.db.delete_mark(doc_id, &mark.symbol)?;
+                } else {
+                    self.db.restore_mark(doc_id, mark)?;
                 }
             }
         }
@@ -2888,6 +2761,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2909,9 +2783,56 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
+    }
+
+    /// List every mark with its owning document. In delete mode Enter removes
+    /// the selected row instead of navigating to it.
+    fn open_marks_selector(&mut self, delete_mode: bool) {
+        let mut items = Vec::new();
+        if let Ok(rows) = self.db.all_marks() {
+            for (doc, mark) in rows {
+                let page = if self.doc_id == Some(doc.id) {
+                    self.page_label(mark.page as usize)
+                } else {
+                    // This document's /PageLabels are not loaded; show the
+                    // physical page number instead of mislabelling it.
+                    (mark.page + 1).to_string()
+                };
+                items.push(SelectorItem {
+                    label: format!("{} — {}", mark.symbol, doc.title),
+                    sub: format!("page {page} · {}", doc.path),
+                    action: SelectorAction::GotoMark {
+                        doc_id: Some(doc.id),
+                        symbol: mark.symbol.clone(),
+                    },
+                });
+            }
+        }
+        let empty = items.is_empty();
+        self.selector = Some(Selector {
+            kind: SelectorKind::Marks,
+            title: if delete_mode {
+                "Delete mark".to_string()
+            } else {
+                "Marks".to_string()
+            },
+            delete_mode,
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+        if empty {
+            self.status = "no marks yet — m + symbol sets one".to_string();
+        } else if delete_mode {
+            self.status = "select a mark and press Enter to delete it".to_string();
+        }
     }
 
     fn open_highlights_selector(&mut self) {
@@ -2944,6 +2865,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2952,7 +2874,8 @@ impl FoliokeyApp {
     fn open_toc_selector(&mut self) {
         let mut items = Vec::new();
         if let (Some(doc), Some(path)) = (&self.doc, &self.doc_path) {
-            let (_, x, _) = self.current_position();
+            let (current_page, x_disp, _) = self.current_position();
+            let (x, _) = self.document_point(current_page, x_disp, 0.0);
             for (title, page) in doc.outline() {
                 items.push(SelectorItem {
                     label: title,
@@ -2972,6 +2895,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2982,9 +2906,14 @@ impl FoliokeyApp {
         if let Ok(rows) = self.db.all_bookmarks() {
             for (doc, b) in rows {
                 let x = self.location_x_for(&doc);
+                let page = if self.doc_id == Some(doc.id) {
+                    self.page_label(b.page as usize)
+                } else {
+                    (b.page + 1).to_string()
+                };
                 items.push(SelectorItem {
                     label: format!("{} — {}", doc.title, b.desc),
-                    sub: format!("page {} · {}", self.page_label(b.page as usize), doc.path),
+                    sub: format!("page {page} · {}", doc.path),
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         b.page as usize,
@@ -3001,6 +2930,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -3017,14 +2947,14 @@ impl FoliokeyApp {
                 };
                 let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
                 let x = self.location_x_for(&doc);
+                let page = if self.doc_id == Some(doc.id) {
+                    self.page_label(h.page as usize)
+                } else {
+                    (h.page + 1).to_string()
+                };
                 items.push(SelectorItem {
                     label: preview,
-                    sub: format!(
-                        "{} · page {} · type {}",
-                        doc.title,
-                        self.page_label(h.page as usize),
-                        h.kind
-                    ),
+                    sub: format!("{} · page {page} · type {}", doc.title, h.kind),
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         h.page as usize,
@@ -3041,15 +2971,18 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
     }
 
+    /// Horizontal position for cross-document selectors, in the target's 0°
+    /// space. `NaN` asks `navigate_to_location` to centre the page.
     fn location_x_for(&self, doc: &DocRecord) -> f32 {
         if self.doc_id == Some(doc.id) {
-            let (_, x, _) = self.current_position();
-            x
+            let (page, x, _) = self.current_position();
+            self.document_point(page, x, 0.0).0
         } else {
             f32::NAN
         }
@@ -3071,6 +3004,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -3115,6 +3049,17 @@ impl FoliokeyApp {
             return;
         };
         let action = sel.items[idx].action.clone();
+        if sel.delete_mode {
+            let (query, selected) = (sel.query.clone(), sel.selected);
+            match action {
+                SelectorAction::GotoMark {
+                    doc_id: Some(doc_id),
+                    symbol,
+                } => self.delete_mark_in(doc_id, &symbol, query, selected),
+                _ => self.status = "only marks can be deleted from this list".to_string(),
+            }
+            return;
+        }
         match action {
             SelectorAction::OpenDoc(path) => {
                 if let Err(e) = self.open_document_with_history(&path) {
@@ -3123,7 +3068,8 @@ impl FoliokeyApp {
             }
             SelectorAction::GotoBookmark(id) => {
                 if let Some(b) = self.bookmarks.iter().find(|b| b.id == id).cloned() {
-                    self.navigate_to(b.page as usize, b.x, b.y);
+                    let (x, y) = self.display_point(b.page as usize, b.x, b.y);
+                    self.navigate_to(b.page as usize, x, y);
                     self.status = format!("bookmark: {}", b.desc);
                 }
             }
@@ -3131,8 +3077,14 @@ impl FoliokeyApp {
                 if let Some(h) = self.highlights.iter().find(|h| h.id == id).cloned() {
                     self.selected_highlight = Some(id);
                     let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
-                    self.navigate_to_page(h.page as usize, top.max(0.0) - 40.0);
+                    let y = self.display_point(h.page as usize, 0.0, top).1.max(0.0) - 40.0;
+                    self.navigate_to_page(h.page as usize, y);
                     self.status = "highlight selected — dh to delete".to_string();
+                }
+            }
+            SelectorAction::GotoMark { doc_id, symbol } => {
+                if let Some(doc_id) = doc_id {
+                    self.goto_mark_in(doc_id, &symbol);
                 }
             }
             SelectorAction::GotoLocation(path, page, x, y) => {
@@ -3151,6 +3103,7 @@ impl FoliokeyApp {
             }
             self.pending_renders.remove(&result.key);
             if result.dark_mode != self.dark_mode
+                || result.rotation != self.rotation
                 || (result.scale - self.page_render_scale(result.page, ctx)).abs() > f32::EPSILON
             {
                 continue;
@@ -3159,10 +3112,11 @@ impl FoliokeyApp {
                 Ok(image) => {
                     let handle = ctx.load_texture(
                         format!(
-                            "foliokey-page-{}-{}-{}",
+                            "foliokey-page-{}-{}-{}-{}",
                             result.gen,
                             result.page,
-                            result.scale.to_bits()
+                            result.rotation,
+                            result.scale.to_bits(),
                         ),
                         image,
                         TextureOptions::LINEAR,
@@ -3187,6 +3141,15 @@ impl FoliokeyApp {
         self.poll_rendered_pages(&ctx);
         self.reload_document_if_changed();
         self.handle_events(&ctx);
+        while let Ok(path) = self.external_open_rx.try_recv() {
+            // Finder may also hand us the same path via argv; avoid reopening.
+            if self.doc_path.as_deref() == Some(path.as_path()) {
+                continue;
+            }
+            if let Err(e) = self.open_document_with_history(&path) {
+                self.status = format!("open failed: {e}");
+            }
+        }
         let dropped_pdf = ctx.input(|input| {
             input.raw.dropped_files.iter().find_map(|file| {
                 let path = file.path();
@@ -3289,7 +3252,7 @@ impl FoliokeyApp {
         let (w, h) = self
             .doc
             .as_ref()
-            .map(|doc| doc.page_size(page))
+            .map(|doc| doc.page_size_rotated(page, self.rotation))
             .unwrap_or((612.0, 792.0));
         render_scale_for(self.zoom, ctx.pixels_per_point(), (w as f64) * (h as f64))
     }
@@ -3297,7 +3260,7 @@ impl FoliokeyApp {
     /// Queue a render for one page unless it is already cached or in flight.
     fn request_page_render(&mut self, page: usize, ctx: &egui::Context) {
         let scale = self.page_render_scale(page, ctx);
-        let key = texture_key(page, scale, self.dark_mode);
+        let key = texture_key(page, scale, self.rotation, self.dark_mode);
         if self.textures.contains_key(&key) || !self.pending_renders.insert(key) {
             return;
         }
@@ -3306,6 +3269,7 @@ impl FoliokeyApp {
             key,
             page,
             scale,
+            rotation: self.rotation,
             dark_mode: self.dark_mode,
             ctx: ctx.clone(),
         });
@@ -3480,7 +3444,7 @@ impl FoliokeyApp {
                 continue;
             };
             let scale = self.page_render_scale(page, ui.ctx());
-            let key = texture_key(page, scale, self.dark_mode);
+            let key = texture_key(page, scale, self.rotation, self.dark_mode);
             if let Some(tex) = self.textures.get(&key).cloned() {
                 ui.painter().image(
                     tex.id(),
@@ -3527,7 +3491,17 @@ impl FoliokeyApp {
             let base = color_for_kind(&h.kind);
             let fill = Color32::from_rgba_premultiplied(base.r(), base.g(), base.b(), 70);
             for (x0, y0, x1, y1) in &h.rects {
-                let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
+                let boxed = self.display_rect(
+                    page,
+                    &RectPoints {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                    },
+                );
+                let r =
+                    pdf_rect_to_screen(prect, boxed.x0, boxed.y0, boxed.x1, boxed.y1, self.zoom);
                 painter.rect_filled(r, 1.0, fill);
                 if self.selected_highlight == Some(h.id) {
                     painter.rect_stroke(r, 1.0, (1.5, Color32::WHITE), egui::StrokeKind::Outside);
@@ -3539,14 +3513,8 @@ impl FoliokeyApp {
             if hit.page != page {
                 continue;
             }
-            let r = pdf_rect_to_screen(
-                prect,
-                hit.rect.x0,
-                hit.rect.y0,
-                hit.rect.x1,
-                hit.rect.y1,
-                self.zoom,
-            );
+            let boxed = self.display_rect(page, &hit.rect);
+            let r = pdf_rect_to_screen(prect, boxed.x0, boxed.y0, boxed.x1, boxed.y1, self.zoom);
             let color = if i == self.search.current {
                 Color32::from_rgba_premultiplied(255, 140, 0, 130)
             } else {
@@ -3557,7 +3525,17 @@ impl FoliokeyApp {
 
         if let Some(rects) = self.selection_rects.get(&page) {
             for (x0, y0, x1, y1) in rects {
-                let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
+                let boxed = self.display_rect(
+                    page,
+                    &RectPoints {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                    },
+                );
+                let r =
+                    pdf_rect_to_screen(prect, boxed.x0, boxed.y0, boxed.x1, boxed.y1, self.zoom);
                 painter.rect_filled(r, 1.0, Color32::from_rgba_premultiplied(80, 160, 255, 80));
                 painter.rect_stroke(
                     r,
@@ -3572,7 +3550,8 @@ impl FoliokeyApp {
             if mark.page as usize != page {
                 continue;
             }
-            let pos = Pos2::new(prect.max.x - 10.0, prect.min.y + mark.y * self.zoom - 6.0);
+            let y = self.display_point(page, 0.0, mark.y).1;
+            let pos = Pos2::new(prect.max.x - 10.0, prect.min.y + y * self.zoom - 6.0);
             painter.circle_filled(pos, 9.0, Color32::from_rgba_premultiplied(0, 0, 0, 150));
             painter.text(
                 pos,
@@ -3587,7 +3566,8 @@ impl FoliokeyApp {
             if bm.page as usize != page {
                 continue;
             }
-            let pos = Pos2::new(prect.min.x + 10.0, prect.min.y + bm.y * self.zoom);
+            let y = self.display_point(page, 0.0, bm.y).1;
+            let pos = Pos2::new(prect.min.x + 10.0, prect.min.y + y * self.zoom);
             painter.rect_filled(
                 Rect::from_center_size(pos, Vec2::new(6.0, 18.0)),
                 1.0,
@@ -3613,7 +3593,7 @@ impl FoliokeyApp {
 
         if follow_link {
             if let Some(pos) = response.hover_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 let over_link = self.doc.as_ref().is_some_and(|doc| {
                     doc.links(page)
                         .iter()
@@ -3624,7 +3604,7 @@ impl FoliokeyApp {
                 }
             }
         } else if let Some(pos) = response.hover_pos() {
-            let point = Self::point_in_page(pos, prect, self.zoom);
+            let point = self.page_point(pos, prect, page);
             if self.char_index_at(page, point).is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
@@ -3632,7 +3612,7 @@ impl FoliokeyApp {
 
         if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 if let Some((first, last)) = self.line_char_range(page, point) {
                     self.select_chars(page, first, last);
                     return;
@@ -3641,7 +3621,7 @@ impl FoliokeyApp {
         }
         if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 if let Some(word) = self.word_at(page, point) {
                     if let Some((first, last)) = self.char_range_for_rect(page, &word.rect) {
                         self.select_chars(page, first, last);
@@ -3653,7 +3633,7 @@ impl FoliokeyApp {
 
         if response.drag_started() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 if let Some(index) = self.char_index_at(page, point) {
                     self.select_positions((page, index), (page, index));
                     // The head is tracked globally so it can cross pages and
@@ -3666,7 +3646,7 @@ impl FoliokeyApp {
             let Some(pos) = response.interact_pointer_pos() else {
                 return;
             };
-            let point = Self::point_in_page(pos, prect, self.zoom);
+            let point = self.page_point(pos, prect, page);
 
             if follow_link {
                 let link = self.doc.as_ref().and_then(|doc| {
@@ -3692,8 +3672,10 @@ impl FoliokeyApp {
                     let target = link.target_page.unwrap_or(0);
                     let y = link.target_y.unwrap_or(0.0).max(0.0);
                     if let Some(x) = link.target_x {
+                        let (x, y) = self.display_point(target, x, y);
                         self.navigate_to(target, x, y);
                     } else {
+                        let y = self.display_point(target, 0.0, y).1;
                         self.navigate_to_page(target, y);
                     }
                     self.status = format!(
@@ -3869,257 +3851,7 @@ impl FoliokeyApp {
             return;
         }
         let current_page = self.current_position().0 + 1;
-        let mut dialog = self.print_dialog.clone();
-        let mut open = true;
-        let mut print_clicked = false;
-        let mut cancel_clicked = false;
-
-        egui::Window::new("Print")
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_size(Vec2::new(560.0, 640.0))
-            .resizable(true)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label("Printer");
-                if dialog.printers.is_empty() {
-                    ui.colored_label(
-                        Color32::RED,
-                        "No CUPS printers found. Add one with lpadmin, then reopen Print.",
-                    );
-                } else {
-                    let selected_name = dialog
-                        .printers
-                        .get(dialog.selected)
-                        .cloned()
-                        .unwrap_or_default();
-                    let label = if dialog.default_printer.as_deref() == Some(selected_name.as_str())
-                    {
-                        format!("{selected_name} (default)")
-                    } else {
-                        selected_name.clone()
-                    };
-                    egui::ComboBox::from_id_salt("foliokey-printer")
-                        .selected_text(label)
-                        .width(360.0)
-                        .show_ui(ui, |ui| {
-                            for (index, printer) in dialog.printers.iter().enumerate() {
-                                let text = if dialog.default_printer.as_deref()
-                                    == Some(printer.as_str())
-                                {
-                                    format!("{printer} (default)")
-                                } else {
-                                    printer.clone()
-                                };
-                                ui.selectable_value(&mut dialog.selected, index, text);
-                            }
-                        });
-                }
-
-                ui.separator();
-                ui.collapsing("Pages", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut dialog.mode, PrintRangeMode::All, "All");
-                        ui.radio_value(
-                            &mut dialog.mode,
-                            PrintRangeMode::Current,
-                            format!("Current ({current_page})"),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut dialog.mode, PrintRangeMode::Range, "Range:");
-                        ui.add_enabled(
-                            dialog.mode == PrintRangeMode::Range,
-                            egui::TextEdit::singleline(&mut dialog.range).desired_width(160.0),
-                        );
-                    });
-                    ui.label("Range example: 1-3,5");
-                    ui.horizontal(|ui| {
-                        ui.label("Page set");
-                        egui::ComboBox::from_id_salt("foliokey-page-set")
-                            .selected_text(match dialog.page_set {
-                                PrintPageSet::All => "All pages",
-                                PrintPageSet::Odd => "Odd pages",
-                                PrintPageSet::Even => "Even pages",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut dialog.page_set,
-                                    PrintPageSet::All,
-                                    "All pages",
-                                );
-                                ui.selectable_value(
-                                    &mut dialog.page_set,
-                                    PrintPageSet::Odd,
-                                    "Odd pages",
-                                );
-                                ui.selectable_value(
-                                    &mut dialog.page_set,
-                                    PrintPageSet::Even,
-                                    "Even pages",
-                                );
-                            });
-                    });
-                    ui.checkbox(&mut dialog.reverse, "Reverse print order");
-                });
-
-                ui.collapsing("Layout", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Paper size");
-                        egui::ComboBox::from_id_salt("foliokey-paper")
-                            .selected_text(match dialog.paper {
-                                PrintPaper::Default => "Printer default",
-                                PrintPaper::A3 => "A3",
-                                PrintPaper::A4 => "A4",
-                                PrintPaper::A5 => "A5",
-                                PrintPaper::B5 => "B5",
-                                PrintPaper::Letter => "Letter",
-                                PrintPaper::Legal => "Legal",
-                            })
-                            .show_ui(ui, |ui| {
-                                for (value, label) in [
-                                    (PrintPaper::Default, "Printer default"),
-                                    (PrintPaper::A3, "A3"),
-                                    (PrintPaper::A4, "A4"),
-                                    (PrintPaper::A5, "A5"),
-                                    (PrintPaper::B5, "B5"),
-                                    (PrintPaper::Letter, "Letter"),
-                                    (PrintPaper::Legal, "Legal"),
-                                ] {
-                                    ui.selectable_value(&mut dialog.paper, value, label);
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Orientation");
-                        ui.radio_value(
-                            &mut dialog.orientation,
-                            PrintOrientation::Portrait,
-                            "Portrait",
-                        );
-                        ui.radio_value(
-                            &mut dialog.orientation,
-                            PrintOrientation::Landscape,
-                            "Landscape",
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Sides");
-                        egui::ComboBox::from_id_salt("foliokey-sides")
-                            .selected_text(match dialog.sides {
-                                PrintSides::OneSided => "One-sided",
-                                PrintSides::LongEdge => "Two-sided · long edge",
-                                PrintSides::ShortEdge => "Two-sided · short edge",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut dialog.sides,
-                                    PrintSides::OneSided,
-                                    "One-sided",
-                                );
-                                ui.selectable_value(
-                                    &mut dialog.sides,
-                                    PrintSides::LongEdge,
-                                    "Two-sided · long edge",
-                                );
-                                ui.selectable_value(
-                                    &mut dialog.sides,
-                                    PrintSides::ShortEdge,
-                                    "Two-sided · short edge",
-                                );
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Pages per sheet");
-                        egui::ComboBox::from_id_salt("foliokey-number-up")
-                            .selected_text(dialog.number_up.to_string())
-                            .show_ui(ui, |ui| {
-                                for count in [1, 2, 4, 6, 9] {
-                                    ui.selectable_value(
-                                        &mut dialog.number_up,
-                                        count,
-                                        count.to_string(),
-                                    );
-                                }
-                            });
-                    });
-                    ui.checkbox(&mut dialog.collate, "Collate copies");
-                });
-
-                ui.collapsing("Page handling", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Scaling");
-                        egui::ComboBox::from_id_salt("foliokey-scale")
-                            .selected_text(match dialog.scale {
-                                PrintScale::None => "None",
-                                PrintScale::Shrink => "Shrink to printable area",
-                                PrintScale::Fit => "Fit to printable area",
-                                PrintScale::Custom => "Custom",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut dialog.scale, PrintScale::None, "None");
-                                ui.selectable_value(
-                                    &mut dialog.scale,
-                                    PrintScale::Shrink,
-                                    "Shrink to printable area",
-                                );
-                                ui.selectable_value(
-                                    &mut dialog.scale,
-                                    PrintScale::Fit,
-                                    "Fit to printable area",
-                                );
-                                ui.selectable_value(
-                                    &mut dialog.scale,
-                                    PrintScale::Custom,
-                                    "Custom",
-                                );
-                            });
-                        ui.add_enabled(
-                            dialog.scale == PrintScale::Custom,
-                            egui::DragValue::new(&mut dialog.scale_percent)
-                                .range(10..=400)
-                                .suffix("%"),
-                        );
-                    });
-                    ui.checkbox(
-                        &mut dialog.auto_rotate,
-                        "Auto rotate and center (match page orientation)",
-                    );
-                    ui.checkbox(
-                        &mut dialog.use_document_size,
-                        "Use document page size (custom CUPS media)",
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "CUPS handles these options; availability depends on the printer driver.",
-                        )
-                        .small()
-                        .weak(),
-                    );
-                });
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Copies");
-                    ui.add(egui::DragValue::new(&mut dialog.copies).range(1..=99));
-                });
-                if let Some(error) = &dialog.error {
-                    ui.colored_label(Color32::RED, error);
-                }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Print").clicked() {
-                        print_clicked = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel_clicked = true;
-                    }
-                });
-            });
-
-        dialog.open = open && !cancel_clicked;
-        self.print_dialog = dialog;
-        if print_clicked {
+        if self.print_dialog.show(ctx, current_page) {
             self.submit_print_dialog();
         }
     }
@@ -4295,8 +4027,11 @@ fn render_scale_for(zoom: f32, ppd: f32, page_area: f64) -> f32 {
     requested.clamp(0.25, budget.max(0.25))
 }
 
-fn texture_key(page: usize, scale: f32, dark_mode: bool) -> u64 {
-    ((page as u64) << 33) | ((dark_mode as u64) << 32) | (scale.to_bits() as u64)
+fn texture_key(page: usize, scale: f32, rotation: u16, dark_mode: bool) -> u64 {
+    ((page as u64) << 48)
+        | ((rotation as u64) << 33)
+        | ((dark_mode as u64) << 32)
+        | (scale.to_bits() as u64)
 }
 
 fn pdf_rect_to_screen(prect: Rect, x0: f32, y0: f32, x1: f32, y1: f32, zoom: f32) -> Rect {

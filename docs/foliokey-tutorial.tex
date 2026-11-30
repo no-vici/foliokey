@@ -75,7 +75,7 @@
   \blank[small]
 
   \it{A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
-  Version 0.1.0}
+  Version 0.2.0}
 \stopalignment
 
 \blank[big]
@@ -110,6 +110,7 @@ are seeded to \type{~/.config/foliokey/} on first run.
   \item Press \keystroke{-} to zoom out and \keystroke{+} or \keycombo{Shift+=} to zoom in. Plain \keystroke{=} and \keycombo{Ctrl+wheel} also work.
   \item \keystroke{F11} toggles fullscreen. \keystroke{F8} toggles a gentle dark mode: paper becomes charcoal and text becomes warm light gray, while embedded images keep their original pixels.
   \item \keystroke{F9} fits the page to the window width including white margins; \keystroke{F10} fits while ignoring those margins.
+  \item \keystroke{r} and \keystroke{R} rotate the page view 90 degrees clockwise and counterclockwise. Your marks, bookmarks and highlights remain in the PDF's original coordinates and follow the content when the page is turned.
   \item Enter \keystroke{gg} to go to the first page. For a specific page, prefix \keystroke{gg} with a count such as \type{31}: \keystroke{31gg} jumps to page 31. \keystroke{Home} opens a page prompt that also accepts PDF page labels, for example \type{iv}. The status bar shows the label followed by the physical page number when they differ.
   \item \keystroke{G} or \keystroke{End} goes to the last page.
   \item Press \keystroke{t} to open the table of contents, if the PDF has one.
@@ -136,7 +137,7 @@ Most commands accept a numerical prefix. For example \keystroke{10j} scrolls ten
     The resolved label appears in the status bar, bookmark list, highlight list and table of contents.
   \item At the page prompt, type either a physical number or a label such as \type{iv} or \type{A-1}.
   \item Hold \keystroke{Ctrl} (or \keystroke{Cmd} on macOS) and click a PDF link. Internal links jump to their target; \type{http} and \type{https} links open in your default web browser. The mouse cursor changes over a link.
-  \item You can also drag a PDF onto the Foliokey window to open it.
+  \item You can also drag a PDF onto the Foliokey window to open it. On macOS, selecting a PDF in Finder and pressing \keycombo{Enter} (or double-clicking it with Foliokey set as the default app) opens it in Foliokey.
 \stopitemize
 
 \section{Command Palette}
@@ -152,6 +153,7 @@ still be run from the palette.
   \item Press \keystroke{/} or \keycombo{Ctrl+f} to search.
   \item \keystroke{n} and \keystroke{N} move to the next and previous match.
   \item Counts work here too: \keystroke{10n} jumps to the tenth next occurrence.
+  \item Search uses smart case: a lower-case query such as \type{fourier} ignores case, while any capital letter, as in \type{Fourier}, makes the match case-sensitive. Hyphenated line breaks are handled, so \type{Inter-Net} matches \type{Inter-} at a line end followed by \type{net}.
 \stopitemize
 
 \section{Printing}
@@ -171,6 +173,7 @@ still be run from the palette.
   \item Press \keystroke{m}, then a symbol, to set a mark. For example \keystroke{mu} creates a mark named \type{u}.
   \item Press \keystroke{`}, then the symbol, to jump back: \keystroke{`u}. The backtick is different from the single quote.
   \item Marks are persistent. Lower-case marks are local to a document; upper-case marks are global across documents.
+  \item \keystroke{gm} lists every mark in every document; selecting one jumps to it. \keystroke{dm} opens the same list in delete mode and removes the mark from the document that owns it.
 \stopitemize
 
 \section{Bookmarks}
@@ -239,11 +242,13 @@ intentionally used for vim-like scrolling instead of moving a visual mark.
   \NC \keycombo{Ctrl+p} \NC Print dialog \NC\AR
   \NC \keystroke{n} / \keystroke{N} \NC Next / previous result \NC\AR
   \NC \keystroke{m} / \keystroke{`} \NC Set / jump to mark \NC\AR
+  \NC \keystroke{gm} / \keystroke{dm} \NC List / delete marks \NC\AR
   \NC \keystroke{b} / \keystroke{gb} / \keystroke{gB} / \keystroke{db} \NC Bookmarks \NC\AR
   \NC double / triple / \keycombo{Shift+click} \NC Select word / line / extend across pages \NC\AR
   \NC drag right-edge bar \NC Jump to document position \NC\AR
   \NC \keycombo{Ctrl+click} \NC Follow PDF link / open web link \NC\AR
   \NC \keycombo{Shift+v} / \keystroke{vs} / \keystroke{ve} / \keystroke{vo} \NC Cycle / single / even-left / odd-left layout \NC\AR
+  \NC \keystroke{r} / \keystroke{R} \NC Rotate view clockwise / counterclockwise \NC\AR
   \NC \keystroke{h} + \type{a--z} / \keystroke{gh} / \keystroke{gH} / \keystroke{dh} \NC Highlights \NC\AR
   \NC \keystroke{y} \NC Copy selected text \NC\AR
   \NC \keystroke{u} / \keycombo{Ctrl+z} \NC Undo annotation change \NC\AR

@@ -12,10 +12,11 @@ A keyboard-first PDF reader that remembers where you were.
 
 - Continuous vertical document view with smooth wheel scrolling and a thin right-edge progress bar (drag to jump; bookmark/highlight ticks)
 - Page layouts: single page, dual page with even pages on left (book) or odd pages on left (presentation)
+- Rotate the view with `r` / `R`; annotations are stored in the PDF's original coordinates
 - Vim-style key chords and count prefixes (`gg`, `G`, `n`, `N`, `150gg`, ...)
-- `o` opens a PDF; `O` opens a fuzzy recent-document picker
-- Search (`/`, `n`, `N`) with per-result highlights
-- Marks (`m` + letter, `` ` `` + letter; uppercase marks are global across documents)
+- `o` opens a PDF; `O` opens a fuzzy recent-document picker; on macOS you can also open a PDF from Finder or drag it onto the app
+- Search (`/`, `n`, `N`) with per-result highlights and smart case (uppercase makes a query case-sensitive)
+- Marks (`m` + letter, `` ` `` + letter; uppercase marks are global across documents), `gm` lists all marks, `dm` deletes a mark from its owning document
 - Bookmarks (`b`, `gb`, `db`)
 - Character-accurate text selection that highlights glyphs instead of drawing a rough rectangle; drags can cross page boundaries
 - Press `h` + a letter (`a`–`z`) to label the selection as a highlight, or `y` to yank it; a cross-page highlight becomes one undoable annotation group
@@ -90,10 +91,11 @@ A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; its keycaps use S
 
 ## Downloads
 
-The [first release](https://github.com/no-vici/foliokey/releases/tag/v0.1.0) ships binary tarballs built by GitHub Actions:
+The [latest release](https://github.com/no-vici/foliokey/releases/tag/v0.2.0) ships packages built by GitHub Actions:
 
-- `foliokey-0.1.0-linux-x86_64.tar.gz`
-- `foliokey-0.1.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
+- `foliokey-0.2.0-1-x86_64.pkg.tar.zst` — Arch package for `sudo pacman -U`
+- `foliokey-0.2.0-linux-x86_64.tar.gz`
+- `foliokey-0.2.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
 
 The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Open the DMG and drag `foliokey.app` to Applications. Configs, README, tutorial PDF and icon are bundled inside the app; the default config files are copied to `~/.config/foliokey/` on first run. The Linux tarball contains the binary, default configs, README, tutorial PDF, SVG icon and an `install.sh` that installs everything under `~/.local/` and registers the desktop entry.
 

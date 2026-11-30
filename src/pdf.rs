@@ -30,12 +30,143 @@ impl RectPoints {
     pub fn tuple(&self) -> (f32, f32, f32, f32) {
         (self.x0, self.y0, self.x1, self.y1)
     }
+
+    /// Map a box from the document's unrotated space into display space.
+    /// `(w, h)` are the *unrotated* page dimensions.
+    pub fn rotated(&self, w: f32, h: f32, rotation: u16) -> Self {
+        match normalize_rotation(rotation) {
+            90 => Self {
+                x0: h - self.y1,
+                y0: self.x0,
+                x1: h - self.y0,
+                y1: self.x1,
+            },
+            180 => Self {
+                x0: w - self.x1,
+                y0: h - self.y1,
+                x1: w - self.x0,
+                y1: h - self.y0,
+            },
+            270 => Self {
+                x0: self.y0,
+                y0: w - self.x1,
+                x1: self.y1,
+                y1: w - self.x0,
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// Map a box from display space back to the document's 0° space.
+    /// `(w, h)` are the *rotated* page dimensions.
+    #[cfg(test)]
+    pub fn unrotated(&self, w_rot: f32, h_rot: f32, rotation: u16) -> Self {
+        self.rotated(w_rot, h_rot, 360 - normalize_rotation(rotation))
+    }
+}
+
+pub fn normalize_rotation(degrees: u16) -> u16 {
+    match degrees % 360 {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        _ => 0,
+    }
+}
+
+/// Page dimensions after rotation; 90° and 270° swap width and height.
+pub fn rotated_size(w: f32, h: f32, rotation: u16) -> (f32, f32) {
+    match normalize_rotation(rotation) {
+        90 | 270 => (h, w),
+        _ => (w, h),
+    }
+}
+
+/// Map a point from 0° document space into display space.
+pub fn rotate_point(x: f32, y: f32, w: f32, h: f32, rotation: u16) -> (f32, f32) {
+    match normalize_rotation(rotation) {
+        90 => (h - y, x),
+        180 => (w - x, h - y),
+        270 => (y, w - x),
+        _ => (x, y),
+    }
+}
+
+/// Map a point from display space back into 0° document space.
+/// `(w, h)` are the *rotated* page dimensions.
+pub fn unrotate_point(x: f32, y: f32, w_rot: f32, h_rot: f32, rotation: u16) -> (f32, f32) {
+    rotate_point(x, y, w_rot, h_rot, 360 - normalize_rotation(rotation))
+}
+
+/// MuPDF matrix that renders an unrotated page at `rotation` and `scale`.
+pub fn rotation_matrix(w: f32, h: f32, rotation: u16, scale: f32) -> Matrix {
+    match normalize_rotation(rotation) {
+        90 => Matrix::new(0.0, scale, -scale, 0.0, h * scale, 0.0),
+        180 => Matrix::new(-scale, 0.0, 0.0, -scale, w * scale, h * scale),
+        270 => Matrix::new(0.0, -scale, scale, 0.0, 0.0, w * scale),
+        _ => Matrix::new_scale(scale, scale),
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct SearchHit {
     pub page: usize,
     pub rect: RectPoints,
+    /// Text covered by the MuPDF quad, used for smart-case post-filtering.
+    pub text: String,
+}
+
+/// Smart case: all-lowercase queries stay case-insensitive (MuPDF's default),
+/// while any uppercase letter opts into a case-sensitive post-filter.
+pub fn is_case_sensitive_query(query: &str) -> bool {
+    query.chars().any(char::is_uppercase)
+}
+
+/// Remove line-break hyphenation such as `inter-\nnet` and collapse runs of
+/// whitespace, keeping the original letter case for later comparison.
+pub fn normalize_search_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '-' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j > i + 1 && j < chars.len() && chars[j].is_alphanumeric() {
+                i = j;
+                continue;
+            }
+        }
+        if chars[i].is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+/// Case-sensitive match against text extracted from a search hit. The compact
+/// comparison is a fallback for PDFs that keep the hyphen as a separate glyph
+/// or break a word across more than one MuPDF quad.
+pub fn search_text_matches(hit_text: &str, query: &str) -> bool {
+    let hit = normalize_search_text(hit_text);
+    let needle = normalize_search_text(query);
+    if needle.is_empty() {
+        return true;
+    }
+    if hit.contains(&needle) {
+        return true;
+    }
+    let compact = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let hit_compact = compact(&hit);
+    let needle_compact = compact(&needle);
+    !needle_compact.is_empty() && hit_compact.contains(&needle_compact)
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +239,13 @@ impl PdfDocument {
 
     pub fn page_size(&self, page: usize) -> (f32, f32) {
         self.page_sizes.get(page).copied().unwrap_or((612.0, 792.0))
+    }
+
+    /// Display size for a quarter-turn rotation. Annotation coordinates stay
+    /// in the 0° space returned by `page_size`.
+    pub fn page_size_rotated(&self, page: usize, rotation: u16) -> (f32, f32) {
+        let (w, h) = self.page_size(page);
+        rotated_size(w, h, rotation)
     }
 
     pub fn page_label(&self, page: usize) -> String {
@@ -200,14 +338,26 @@ impl PdfDocument {
         ))
     }
 
-    /// Render a page to tightly packed RGBA8 pixels.
+    /// Render a page to tightly packed RGBA8 pixels at 0°.
     pub fn render_rgba(&self, page: usize, zoom: f32) -> Result<(Vec<u8>, u32, u32)> {
-        let page = self
+        self.render_rgba_with_rotation(page, zoom, 0)
+    }
+
+    /// Render a page with a quarter-turn applied via the MuPDF page matrix, so
+    /// text stays sharp and every overlay can keep using 0° coordinates.
+    pub fn render_rgba_with_rotation(
+        &self,
+        page: usize,
+        zoom: f32,
+        rotation: u16,
+    ) -> Result<(Vec<u8>, u32, u32)> {
+        let mupdf_page = self
             .inner
             .load_page(page as i32)
             .with_context(|| format!("loading page {}", page + 1))?;
+        let (w, h) = self.page_size(page);
         let cs = Colorspace::device_rgb();
-        let pix = page.to_pixmap(&Matrix::new_scale(zoom, zoom), &cs, false, true)?;
+        let pix = mupdf_page.to_pixmap(&rotation_matrix(w, h, rotation, zoom), &cs, false, true)?;
         let w = pix.width() as usize;
         let h = pix.height() as usize;
         let stride = pix.stride().max(0) as usize;
@@ -236,10 +386,25 @@ impl PdfDocument {
         for p in 0..self.page_count {
             let page = self.inner.load_page(p as i32)?;
             let quads = page.search(needle, max_hits_per_page)?;
+            let chars = self.chars(p);
             for q in quads.iter() {
+                let rect = RectPoints::from_quad(q);
+                let text: String = chars
+                    .iter()
+                    .filter(|glyph| {
+                        let cx = (glyph.rect.x0 + glyph.rect.x1) * 0.5;
+                        let cy = (glyph.rect.y0 + glyph.rect.y1) * 0.5;
+                        cx >= rect.x0 - 1.0
+                            && cx <= rect.x1 + 1.0
+                            && cy >= rect.y0 - 1.0
+                            && cy <= rect.y1 + 1.0
+                    })
+                    .map(|glyph| glyph.ch)
+                    .collect();
                 hits.push(SearchHit {
                     page: p,
-                    rect: RectPoints::from_quad(q),
+                    rect,
+                    text,
                 });
             }
         }
@@ -488,5 +653,64 @@ mod tests {
         assert_eq!(doc.resolve_label("1"), Some(2));
         assert!(doc.links(0).is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn smart_case_filters_extracted_hit_text() {
+        assert!(!is_case_sensitive_query("fourier"));
+        assert!(is_case_sensitive_query("Fourier"));
+        assert!(is_case_sensitive_query("fOUrier"));
+
+        assert!(search_text_matches("Fourier series", "Fourier"));
+        assert!(!search_text_matches("fourier series", "Fourier"));
+        assert!(search_text_matches("Inter-\nnet protocol", "Internet"));
+        assert!(search_text_matches("Inter-\nnet protocol", "Inter-net"));
+        assert!(!search_text_matches("Inter-\nnet protocol", "INTERNET"));
+        assert!(!search_text_matches("inter-\nnet protocol", "Internet"));
+        assert!(search_text_matches("F-o-u-r-i-e-r", "Fourier"));
+        assert!(!search_text_matches("F-o-u-r-i-e-r", "fourier"));
+    }
+
+    #[test]
+    fn renders_rotated_page_with_swapped_dimensions() {
+        let mut raw = MuPdfDocument::new();
+        raw.new_page(Size::A4).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "foliokey-rotation-render-test-{}.pdf",
+            std::process::id()
+        ));
+        raw.save(path.to_str().unwrap()).unwrap();
+        let doc = PdfDocument::open(&path).unwrap();
+
+        let (rgba0, w0, h0) = doc.render_rgba(0, 0.5).unwrap();
+        let (rgba90, w90, h90) = doc.render_rgba_with_rotation(0, 0.5, 90).unwrap();
+        assert!(h0 > w0);
+        assert_eq!((w90, h90), (h0, w0));
+        assert_eq!(rgba90.len(), rgba0.len());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rotated_rect_round_trips_across_all_quarter_turns() {
+        let (w, h) = (600.0_f32, 800.0_f32);
+        let orig = RectPoints {
+            x0: 50.0,
+            y0: 100.0,
+            x1: 150.0,
+            y1: 140.0,
+        };
+        let r90 = orig.rotated(w, h, 90);
+        assert_eq!(r90.tuple(), (660.0, 50.0, 700.0, 150.0));
+        let r180 = orig.rotated(w, h, 180);
+        assert_eq!(r180.tuple(), (450.0, 660.0, 550.0, 700.0));
+        let r270 = orig.rotated(w, h, 270);
+        assert_eq!(r270.tuple(), (100.0, 450.0, 140.0, 550.0));
+
+        assert_eq!(r90.unrotated(h, w, 90).tuple(), orig.tuple());
+        assert_eq!(r180.unrotated(w, h, 180).tuple(), orig.tuple());
+        assert_eq!(r270.unrotated(h, w, 270).tuple(), orig.tuple());
+        assert_eq!(rotated_size(w, h, 90), (h, w));
+        assert_eq!(rotate_point(10.0, 20.0, w, h, 90), (h - 20.0, 10.0));
+        assert_eq!(unrotate_point(h - 20.0, 10.0, h, w, 90), (10.0, 20.0));
     }
 }
