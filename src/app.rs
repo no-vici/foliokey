@@ -24,6 +24,9 @@ const PAGE_GAP: f32 = 18.0;
 const DUAL_PAGE_GAP: f32 = 12.0;
 const STATUS_BAR_HEIGHT: f32 = 26.0;
 const SCROLLBAR_WIDTH: f32 = 10.0;
+/// Upper bound for one page texture (~64 MB RGBA). Without this, zoom 8 on a
+/// HiDPI screen could ask MuPDF for a 100-million-pixel pixmap.
+const MAX_PAGE_TEXTURE_PIXELS: usize = 16_000_000;
 /// Dual-page rows need two textures each, and recompiling a PDF invalidates
 /// all of them at once. Keep enough for roughly 16 facing-page rows.
 const MAX_CACHED_TEXTURES: usize = 32;
@@ -312,7 +315,8 @@ enum RenderMsg {
         gen: u64,
         key: u64,
         page: usize,
-        zoom: f32,
+        /// Effective MuPDF scale: logical zoom multiplied by pixels per point.
+        scale: f32,
         dark_mode: bool,
         ctx: egui::Context,
     },
@@ -322,7 +326,7 @@ struct RenderResult {
     gen: u64,
     key: u64,
     page: usize,
-    zoom: f32,
+    scale: f32,
     dark_mode: bool,
     image: Result<ColorImage, String>,
 }
@@ -347,7 +351,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     gen,
                     key,
                     page,
-                    zoom,
+                    scale,
                     dark_mode,
                     ctx,
                 } => {
@@ -361,12 +365,12 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                             } else {
                                 Vec::new()
                             };
-                            doc.render_rgba(page, zoom)
+                            doc.render_rgba(page, scale)
                                 .map(|(mut rgba, w, h)| {
                                     let w = w as usize;
                                     let h = h as usize;
                                     if dark_mode {
-                                        apply_dark_mode(&mut rgba, w, h, zoom, &image_regions);
+                                        apply_dark_mode(&mut rgba, w, h, scale, &image_regions);
                                     }
                                     let mut image =
                                         ColorImage::new([w, h], vec![Color32::WHITE; w * h]);
@@ -385,7 +389,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                             gen,
                             key,
                             page,
-                            zoom,
+                            scale,
                             dark_mode,
                             image,
                         })
@@ -1060,7 +1064,7 @@ impl FoliokeyApp {
 
     /// Switch page layout while keeping the same page and vertical position.
     /// The row is re-centred horizontally so the new arrangement is obvious;
-    /// textures are zoom-only, so no re-render is needed.
+    /// textures depend on render resolution, not on page arrangement.
     fn set_page_layout(&mut self, layout: PageLayout) {
         if self.doc.is_none() {
             self.status = "no document open".to_string();
@@ -1669,8 +1673,7 @@ impl FoliokeyApp {
             Command::ToggleFullscreen => self.toggle_fullscreen = true,
             Command::ToggleDarkMode => {
                 self.dark_mode = !self.dark_mode;
-                self.textures.clear();
-                self.texture_order.clear();
+                self.clear_render_cache();
                 if let Err(e) = save_dark_mode(self.dark_mode) {
                     log::warn!("could not save dark mode: {e:#}");
                 }
@@ -3147,7 +3150,8 @@ impl FoliokeyApp {
                 continue;
             }
             self.pending_renders.remove(&result.key);
-            if (result.zoom - self.zoom).abs() > f32::EPSILON || result.dark_mode != self.dark_mode
+            if result.dark_mode != self.dark_mode
+                || (result.scale - self.page_render_scale(result.page, ctx)).abs() > f32::EPSILON
             {
                 continue;
             }
@@ -3158,7 +3162,7 @@ impl FoliokeyApp {
                             "foliokey-page-{}-{}-{}",
                             result.gen,
                             result.page,
-                            result.zoom.to_bits()
+                            result.scale.to_bits()
                         ),
                         image,
                         TextureOptions::LINEAR,
@@ -3265,9 +3269,22 @@ impl FoliokeyApp {
         }
     }
 
+    /// MuPDF pixmaps must be rendered at physical device resolution. egui works
+    /// in logical points, so rendering at `zoom` alone leaves a 1/ppd-sized
+    /// pixmap that gets linearly upscaled on HiDPI screens and looks blurred.
+    fn page_render_scale(&self, page: usize, ctx: &egui::Context) -> f32 {
+        let (w, h) = self
+            .doc
+            .as_ref()
+            .map(|doc| doc.page_size(page))
+            .unwrap_or((612.0, 792.0));
+        render_scale_for(self.zoom, ctx.pixels_per_point(), (w as f64) * (h as f64))
+    }
+
     /// Queue a render for one page unless it is already cached or in flight.
     fn request_page_render(&mut self, page: usize, ctx: &egui::Context) {
-        let key = texture_key(page, self.zoom, self.dark_mode);
+        let scale = self.page_render_scale(page, ctx);
+        let key = texture_key(page, scale, self.dark_mode);
         if self.textures.contains_key(&key) || !self.pending_renders.insert(key) {
             return;
         }
@@ -3275,7 +3292,7 @@ impl FoliokeyApp {
             gen: self.doc_gen,
             key,
             page,
-            zoom: self.zoom,
+            scale,
             dark_mode: self.dark_mode,
             ctx: ctx.clone(),
         });
@@ -3449,7 +3466,8 @@ impl FoliokeyApp {
             let Some(prect) = self.page_rect(page) else {
                 continue;
             };
-            let key = texture_key(page, self.zoom, self.dark_mode);
+            let scale = self.page_render_scale(page, ui.ctx());
+            let key = texture_key(page, scale, self.dark_mode);
             if let Some(tex) = self.textures.get(&key).cloned() {
                 ui.painter().image(
                     tex.id(),
@@ -4205,8 +4223,23 @@ fn page_pairs(count: usize, layout: PageLayout) -> Vec<(Option<usize>, Option<us
     }
 }
 
-fn texture_key(page: usize, zoom: f32, dark_mode: bool) -> u64 {
-    ((page as u64) << 33) | ((dark_mode as u64) << 32) | (zoom.to_bits() as u64)
+/// Effective MuPDF scale for one page. `ppd` is egui's physical pixels per
+/// logical point; multiplying by it is what keeps text crisp on HiDPI screens.
+fn render_scale_for(zoom: f32, ppd: f32, page_area: f64) -> f32 {
+    let requested = zoom * ppd.max(0.25);
+    if !requested.is_finite() {
+        return zoom.clamp(0.25, 8.0);
+    }
+    let budget = if page_area > 1.0 {
+        ((MAX_PAGE_TEXTURE_PIXELS as f64) / page_area).sqrt() as f32
+    } else {
+        requested
+    };
+    requested.clamp(0.25, budget.max(0.25))
+}
+
+fn texture_key(page: usize, scale: f32, dark_mode: bool) -> u64 {
+    ((page as u64) << 33) | ((dark_mode as u64) << 32) | (scale.to_bits() as u64)
 }
 
 fn pdf_rect_to_screen(prect: Rect, x0: f32, y0: f32, x1: f32, y1: f32, zoom: f32) -> Rect {
@@ -4236,6 +4269,22 @@ fn color_for_kind(kind: &str) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_scale_follows_device_pixels_per_point() {
+        let a4 = 595.0_f64 * 842.0;
+        assert!((render_scale_for(1.0, 1.0, a4) - 1.0).abs() < f32::EPSILON);
+        assert!((render_scale_for(1.0, 2.0, a4) - 2.0).abs() < f32::EPSILON);
+        assert!((render_scale_for(1.5, 1.5, a4) - 2.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn render_scale_caps_huge_pages() {
+        let scale = render_scale_for(8.0, 2.0, 595.0 * 842.0);
+        assert!(scale < 8.0, "scale should be capped, got {scale}");
+        let pixels = (595.0 * scale) as usize * (842.0 * scale) as usize;
+        assert!(pixels <= MAX_PAGE_TEXTURE_PIXELS, "pixels = {pixels}");
+    }
 
     #[test]
     fn dual_page_pairs_put_each_page_on_its_named_side() {

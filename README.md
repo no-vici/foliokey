@@ -25,7 +25,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
 - Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)
 - Trackpad swipe-down advances the document; mouse wheel keeps the conventional direction
-- Page rendering on a background thread with a cached layout for large documents
+- Page rendering on a background thread with a cached layout for large documents; MuPDF pixmaps are rendered at physical device resolution, so text stays sharp on HiDPI screens
 - Auto-reload when the open PDF is rewritten (e.g. after a ConTeXt/LaTeX build)
 - Bundled SVG/PNG icon used for the window, `.desktop` launcher and system menus
 - Per-document position, zoom and page layout restored on startup; gentle dark mode remaps paper/text tones while preserving embedded images (including grayscale scans), and persists in `prefs.config`

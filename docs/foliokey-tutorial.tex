@@ -1,8 +1,20 @@
 \setuppapersize[A4]
-\setuplayout[location=middle,width=middle,topspace=2cm,bottomspace=2cm]
-\setupbodyfont[11pt]
+\setuplayout[
+  location=middle,
+  width=middle,
+  height=middle,
+  topspace=1.5cm,
+  bottomspace=2.2cm,
+  footer=0.6cm,
+  footerdistance=1.1cm
+]
+
+\setupbodyfont[pagella-with-euler, 11pt]
 \setuphead[section][style=\bfa]
+\setuphead[title][align=middle]
 \setupitemize[each][indentnext=no]
+
+
 
 % Keycaps follow Sioyek's own TikZ macro. Needs ConTeXt's TikZ module (PGF).
 \usemodule[tikz]
@@ -29,6 +41,14 @@
   \stoptikzpicture%
 }
 
+% Define page number with keystroke style. 
+\def\pagenum#1{%
+   \keystroke{#1} % enclose page numer with a keystroke
+}
+% Put page number in the footer, middle aligned. 
+\setuppagenumbering[state=start, location={footer,middle}, command=\pagenum]
+
+
 \startluacode
   interfaces.definecommand("keycombo", {
     arguments = { { "content", "string" } },
@@ -49,11 +69,13 @@
 
 \startalignment[middle]
   \title{Foliokey Tutorial}
+
   \blank[small]
-  \externalfigure[../assets/foliokey.png][width=2.2cm]
+  \midaligned{\externalfigure[../assets/foliokey.png][width=1.5cm]}
   \blank[small]
-  A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
-  Version 0.1.0
+
+  \it{A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
+  Version 0.1.0}
 \stopalignment
 
 \blank[big]
@@ -72,7 +94,7 @@ Keycaps follow the Sioyek tutorial: \keystroke{o} means one key press, while
 
 On Manjaro/Arch, build the local package with \type{./scripts/make-source-tarball.sh}
 followed by \type{makepkg -si}. The first GitHub release also provides a Linux
-x86\type{_64} tarball and a single macOS universal DMG that runs on both Intel
+x86\_64 tarball and a single macOS universal DMG that runs on both Intel
 Macs and Apple Silicon. On macOS, drag \type{foliokey.app} to Applications;
 on Linux, put the \type{foliokey} binary on your \type{PATH}. Default configs
 are seeded to \type{~/.config/foliokey/} on first run.
@@ -135,7 +157,8 @@ still be run from the palette.
 
 \startitemize
   \item Press \keycombo{Ctrl+p} to open the Print window. Choose a printer from the dropdown; the system default is preselected when available.
-  \item Select All pages, the current page, or enter a range such as \type{1-3,5}. You can also print odd/even pages, reverse the order, and set 1--99 copies.
+  \item Select All pages, the current page, or enter a range such as \type{1-3,5}.\\
+    You can also print odd/even pages, reverse the order, and set 1--99 copies.
   \item Choose paper size (A3/A4/A5/B5/Letter/Legal), orientation, one-sided or two-sided printing (long or short edge), pages per sheet, and collation.
   \item Page handling offers none, shrink to printable area, fit to printable area, a custom scale, auto-rotate and center, and using the document page size.
   \item Foliokey uses CUPS \type{lp} and sends the original PDF file to the printer, so vector quality is preserved. No command line is needed; which options take effect depends on the printer driver.
@@ -166,9 +189,12 @@ still be run from the palette.
   \item Press \keystroke{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. A selection spanning pages creates one highlight row per page, but a single \keystroke{u} undoes the whole group. \keystroke{h} then \keystroke{Enter} still opens the old prompt.
   \item \keystroke{gh} lists highlights in the current document; \keystroke{gH} lists highlights across all documents.
   \item Select a highlight in the list or click it on the page, then press \keystroke{dh} to delete it.
-  \item Press \keystroke{u} or \keycombo{Ctrl+z} to undo the last bookmark or highlight change.
-    \keycombo{Ctrl+r} or \keycombo{Ctrl+y} redoes it; undo history is scoped to the document you were reading.
-  \item Run \type{export_annotations_json} or \type{export_annotations_markdown} from the \keystroke{:} palette to back up the current document's bookmarks, highlights and marks.
+  \item Press \keystroke{u} or \keycombo{Ctrl+z} to undo the last bookmark or\\
+    highlight change. \keycombo{Ctrl+r} or \keycombo{Ctrl+y} redoes it; undo
+    history is scoped to the document you were reading.
+  \item Run \type{export_annotations_json} or\\
+    \type{export_annotations_markdown} from the \keystroke{:} palette to back up
+    the current document's bookmarks, highlights and marks.
 \stopitemize
 
 \section{Configuration}
@@ -180,18 +206,19 @@ Foliokey creates two files on first run:
   \item \type{~/.config/foliokey/prefs.config} -- current default is \type{dark_mode 0}; set it to \type{1} for dark pages at startup.
 \stopitemize
 
-You can edit these files directly and restart, or run \type{open_keys_config} and
-\type{open_prefs_config} from the command palette to open them in your default editor.
-When a new Foliokey version adds defaults, missing bindings are appended to an
-existing key configuration without removing your custom choices.
+You can edit these files directly and restart, or run\\
+\type{open_keys_config} and \type{open_prefs_config} from the command palette\\
+to open them in your default editor. When a new Foliokey version adds defaults,
+missing bindings are appended to an existing key configuration without removing
+your custom choices.
 
 \section{What Is Not Included}
 
-This project deliberately focuses on reading papers and does not implement every
-Sioyek feature. Portals, the helper window, visual marks and \keystroke{F7} visual scroll
-mode, smart-jump middle-click behavior, SyncTeX, scripting and extensions are out of
-scope. \keystroke{j} and \keystroke{k} are intentionally used for vim-like scrolling instead of
-moving a visual mark.
+This project deliberately focuses on reading papers and does not implement\\
+every Sioyek feature. Portals, the helper window, visual marks and
+\keystroke{F7} visual scroll mode, smart-jump middle-click behavior, SyncTeX,
+scripting and extensions are out of scope. \keystroke{j} and \keystroke{k} are
+intentionally used for vim-like scrolling instead of moving a visual mark.
 
 \section{Quick Reference}
 
