@@ -92,7 +92,7 @@ Keycaps follow the Sioyek tutorial: \keystroke{o} means one key press, while
 
 \section{Installation}
 
-On Manjaro/Arch, build the local package with \type{./scripts/make-source-tarball.sh}
+On Arch based systems, build the local package with \type{./scripts/make-source-tarball.sh}
 followed by \type{makepkg -si}. The first GitHub release also provides a Linux
 x86\_64 tarball and a single macOS universal DMG that runs on both Intel
 Macs and Apple Silicon. On macOS, drag \type{foliokey.app} to Applications;
@@ -135,7 +135,7 @@ Most commands accept a numerical prefix. For example \keystroke{10j} scrolls ten
   \item Papers often number front matter with roman numerals. Foliokey reads the PDF's page label tree.
     The resolved label appears in the status bar, bookmark list, highlight list and table of contents.
   \item At the page prompt, type either a physical number or a label such as \type{iv} or \type{A-1}.
-  \item Hold \keystroke{Ctrl} (or \keystroke{Cmd} on macOS) and click an internal PDF link to follow it. The mouse cursor changes over a link. External web links are reported in the status bar but are not opened.
+  \item Hold \keystroke{Ctrl} (or \keystroke{Cmd} on macOS) and click a PDF link. Internal links jump to their target; \type{http} and \type{https} links open in your default web browser. The mouse cursor changes over a link.
 \stopitemize
 
 \section{Command Palette}
@@ -241,7 +241,7 @@ intentionally used for vim-like scrolling instead of moving a visual mark.
   \NC \keystroke{b} / \keystroke{gb} / \keystroke{gB} / \keystroke{db} \NC Bookmarks \NC\AR
   \NC double / triple / \keycombo{Shift+click} \NC Select word / line / extend across pages \NC\AR
   \NC drag right-edge bar \NC Jump to document position \NC\AR
-  \NC \keycombo{Ctrl+click} \NC Follow internal PDF link \NC\AR
+  \NC \keycombo{Ctrl+click} \NC Follow PDF link / open web link \NC\AR
   \NC \keycombo{Shift+v} / \keystroke{vs} / \keystroke{ve} / \keystroke{vo} \NC Cycle / single / even-left / odd-left layout \NC\AR
   \NC \keystroke{h} + \type{a--z} / \keystroke{gh} / \keystroke{gH} / \keystroke{dh} \NC Highlights \NC\AR
   \NC \keystroke{y} \NC Copy selected text \NC\AR

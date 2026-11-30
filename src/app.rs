@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -3662,6 +3663,13 @@ impl FoliokeyApp {
                         .find(|link| link.contains(point.x, point.y))
                 });
                 if let Some(link) = link {
+                    if let Some(url) = web_link_uri(&link.uri) {
+                        match launch_web_browser(url) {
+                            Ok(()) => self.status = format!("opened {url} in browser"),
+                            Err(e) => self.status = format!("could not open browser: {e}"),
+                        }
+                        return;
+                    }
                     let valid = link.target_page.is_some_and(|p| {
                         p < self.doc.as_ref().map_or(usize::MAX, |d| d.page_count)
                     });
@@ -4148,7 +4156,7 @@ impl FoliokeyApp {
                 }
                 ui.separator();
                 ui.label("Drag to select; double-click = word, triple-click = line, shift+click extends.");
-                ui.label("Ctrl/Cmd+click follows internal PDF links. Home accepts PDF page labels (e.g. iv).");
+                ui.label("Ctrl/Cmd+click follows PDF links and opens web links. Home accepts PDF page labels (e.g. iv).");
                 ui.label("Use the command palette (:) to export annotations as JSON or Markdown.");
             });
         if !open {
@@ -4223,6 +4231,43 @@ fn page_pairs(count: usize, layout: PageLayout) -> Vec<(Option<usize>, Option<us
     }
 }
 
+/// Only hand well-known web schemes to the desktop; PDF links can contain
+/// arbitrary URIs, and control characters must never reach a shell or browser.
+fn web_link_uri(uri: &str) -> Option<&str> {
+    if uri.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let url = uri.trim();
+    if url.is_empty() || url.len() > 8192 {
+        return None;
+    }
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")).then_some(url)
+}
+
+/// Launch the user's default browser without a shell, so URL contents cannot
+/// be interpreted as commands. The child is reaped in a small detached thread.
+fn launch_web_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut child = ProcessCommand::new("open").arg(url).spawn()?;
+    #[cfg(target_os = "windows")]
+    let mut child = ProcessCommand::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn()?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut child = match ProcessCommand::new("xdg-open").arg(url).spawn() {
+        Ok(child) => child,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            ProcessCommand::new("gio").args(["open", url]).spawn()?
+        }
+        Err(err) => return Err(err),
+    };
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Effective MuPDF scale for one page. `ppd` is egui's physical pixels per
 /// logical point; multiplying by it is what keeps text crisp on HiDPI screens.
 fn render_scale_for(zoom: f32, ppd: f32, page_area: f64) -> f32 {
@@ -4269,6 +4314,21 @@ fn color_for_kind(kind: &str) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_links_only_accept_http_and_https() {
+        assert_eq!(
+            web_link_uri("  https://example.com/a?b=c  "),
+            Some("https://example.com/a?b=c")
+        );
+        assert_eq!(
+            web_link_uri("HTTP://EXAMPLE.COM"),
+            Some("HTTP://EXAMPLE.COM")
+        );
+        assert_eq!(web_link_uri("file:///etc/passwd"), None);
+        assert_eq!(web_link_uri("javascript:alert(1)"), None);
+        assert_eq!(web_link_uri("https://example.com/\n"), None);
+    }
 
     #[test]
     fn render_scale_follows_device_pixels_per_point() {

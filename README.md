@@ -20,7 +20,7 @@ A keyboard-first PDF reader that remembers where you were.
 - Character-accurate text selection that highlights glyphs instead of drawing a rough rectangle; drags can cross page boundaries
 - Press `h` + a letter (`a`–`z`) to label the selection as a highlight, or `y` to yank it; a cross-page highlight becomes one undoable annotation group
 - Double-click selects a word, triple-click a line, and Shift+click extends the selection across pages
-- Ctrl/Cmd+click follows internal PDF links; PDF page labels (e.g. roman front matter) work in the status bar and page prompt
+- Ctrl/Cmd+click follows internal PDF links and opens external web links in the default browser; PDF page labels (e.g. roman front matter) work in the status bar and page prompt
 - Undo/redo annotation changes (`u` / `<C-z>`, `<C-r>` / `<C-y>`) and export annotations as JSON or Markdown from the palette
 - Open a PDF directly from the terminal or file manager: `foliokey path/to/file.pdf`
 - Half-page scrolling (`<C-d>` / `<C-u>`) and one-key clipboard copy (`y`)

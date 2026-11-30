@@ -13,6 +13,7 @@ First public release of **foliokey**, a keyboard-first PDF reader written in Rus
 - Command palette (`:`), table of contents (`t`), jump history, dark mode and fullscreen
 - Background MuPDF rendering with cached page layout for large documents; pages are rasterized at physical device resolution so text stays crisp on HiDPI screens
 - MD5 document identity and auto-reload that preserves annotations after recompilation
+- Ctrl/Cmd+click follows internal PDF links and opens external web links in the default browser
 - Graphical print dialog with CUPS options: paper size, orientation, duplex, page set, collate, reverse, number-up, scaling and custom media
 - Bundled Folio + Keycap icon for the window, `.desktop` launcher and system menus
 - Sioyek-style tutorial PDF with Sioyek's own TikZ keycap macro for every shortcut

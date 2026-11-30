@@ -316,8 +316,8 @@ impl PdfDocument {
             .collect())
     }
 
-    /// Interactive (internal) links on a page. External URIs are returned for
-    /// informational purposes but the reader only follows `dest` links.
+    /// Interactive links on a page. `dest` links carry a target page; web
+    /// links carry a URI for the reader to open in the default browser.
     pub fn links(&self, page: usize) -> Vec<LinkHit> {
         let Ok(mupdf_page) = self.inner.load_page(page as i32) else {
             return Vec::new();
