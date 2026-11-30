@@ -112,6 +112,61 @@ pub fn rotation_matrix(w: f32, h: f32, rotation: u16, scale: f32) -> Matrix {
 pub struct SearchHit {
     pub page: usize,
     pub rect: RectPoints,
+    /// Text covered by the MuPDF quad, used for smart-case post-filtering.
+    pub text: String,
+}
+
+/// Smart case: all-lowercase queries stay case-insensitive (MuPDF's default),
+/// while any uppercase letter opts into a case-sensitive post-filter.
+pub fn is_case_sensitive_query(query: &str) -> bool {
+    query.chars().any(char::is_uppercase)
+}
+
+/// Remove line-break hyphenation such as `inter-\nnet` and collapse runs of
+/// whitespace, keeping the original letter case for later comparison.
+pub fn normalize_search_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '-' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j > i + 1 && j < chars.len() && chars[j].is_alphanumeric() {
+                i = j;
+                continue;
+            }
+        }
+        if chars[i].is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+/// Case-sensitive match against text extracted from a search hit. The compact
+/// comparison is a fallback for PDFs that keep the hyphen as a separate glyph
+/// or break a word across more than one MuPDF quad.
+pub fn search_text_matches(hit_text: &str, query: &str) -> bool {
+    let hit = normalize_search_text(hit_text);
+    let needle = normalize_search_text(query);
+    if needle.is_empty() {
+        return true;
+    }
+    if hit.contains(&needle) {
+        return true;
+    }
+    let compact = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let hit_compact = compact(&hit);
+    let needle_compact = compact(&needle);
+    !needle_compact.is_empty() && hit_compact.contains(&needle_compact)
 }
 
 #[derive(Clone, Debug)]
@@ -331,10 +386,25 @@ impl PdfDocument {
         for p in 0..self.page_count {
             let page = self.inner.load_page(p as i32)?;
             let quads = page.search(needle, max_hits_per_page)?;
+            let chars = self.chars(p);
             for q in quads.iter() {
+                let rect = RectPoints::from_quad(q);
+                let text: String = chars
+                    .iter()
+                    .filter(|glyph| {
+                        let cx = (glyph.rect.x0 + glyph.rect.x1) * 0.5;
+                        let cy = (glyph.rect.y0 + glyph.rect.y1) * 0.5;
+                        cx >= rect.x0 - 1.0
+                            && cx <= rect.x1 + 1.0
+                            && cy >= rect.y0 - 1.0
+                            && cy <= rect.y1 + 1.0
+                    })
+                    .map(|glyph| glyph.ch)
+                    .collect();
                 hits.push(SearchHit {
                     page: p,
-                    rect: RectPoints::from_quad(q),
+                    rect,
+                    text,
                 });
             }
         }
@@ -583,6 +653,22 @@ mod tests {
         assert_eq!(doc.resolve_label("1"), Some(2));
         assert!(doc.links(0).is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn smart_case_filters_extracted_hit_text() {
+        assert!(!is_case_sensitive_query("fourier"));
+        assert!(is_case_sensitive_query("Fourier"));
+        assert!(is_case_sensitive_query("fOUrier"));
+
+        assert!(search_text_matches("Fourier series", "Fourier"));
+        assert!(!search_text_matches("fourier series", "Fourier"));
+        assert!(search_text_matches("Inter-\nnet protocol", "Internet"));
+        assert!(search_text_matches("Inter-\nnet protocol", "Inter-net"));
+        assert!(!search_text_matches("Inter-\nnet protocol", "INTERNET"));
+        assert!(!search_text_matches("inter-\nnet protocol", "Internet"));
+        assert!(search_text_matches("F-o-u-r-i-e-r", "Fourier"));
+        assert!(!search_text_matches("F-o-u-r-i-e-r", "fourier"));
     }
 
     #[test]

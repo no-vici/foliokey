@@ -16,8 +16,8 @@ use nucleo::{Config, Matcher};
 use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
 use crate::pdf::{
-    apply_dark_mode, normalize_rotation, rotate_point, unrotate_point, PdfDocument, RectPoints,
-    SearchHit, SelectableChar, Word,
+    apply_dark_mode, is_case_sensitive_query, normalize_rotation, rotate_point,
+    search_text_matches, unrotate_point, PdfDocument, RectPoints, SearchHit, SelectableChar, Word,
 };
 use crate::print::PrintDialog;
 use crate::util::{
@@ -1953,7 +1953,10 @@ impl FoliokeyApp {
             self.status = "no document open".to_string();
             return Ok(());
         };
-        let hits = doc.search(query, 256)?;
+        let mut hits = doc.search(query, 256)?;
+        if is_case_sensitive_query(query) {
+            hits.retain(|hit| search_text_matches(&hit.text, query));
+        }
         self.search = SearchState {
             query: query.to_string(),
             current: 0,
