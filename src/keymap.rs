@@ -132,7 +132,11 @@ pub enum Command {
     ZoomOut,
     FitWidth,
     FitWidthNoMargins,
+    /// `f12` · fit the whole page (or facing-page row) in the viewport.
+    FitPage,
     ToggleFullscreen,
+    /// `f5` · full-screen, status-bar-free, one-page-at-a-time reading.
+    TogglePresentation,
     ToggleDarkMode,
     RotateCw,
     RotateCcw,
@@ -143,6 +147,10 @@ pub enum Command {
     OpenDocument,
     OpenRecent,
     Print,
+    /// `<C-s>` · copy the open PDF to a chosen location.
+    SaveCopy,
+    /// `i` · page size, /Info fields and MD5 of the open document.
+    DocumentInfo,
     OpenKeysConfig,
     OpenPrefsConfig,
     Search,
@@ -204,7 +212,9 @@ impl Command {
             "zoom_out" => Self::ZoomOut,
             "fit_width" => Self::FitWidth,
             "fit_width_no_margins" => Self::FitWidthNoMargins,
+            "fit_page" => Self::FitPage,
             "toggle_fullscreen" => Self::ToggleFullscreen,
+            "toggle_presentation" => Self::TogglePresentation,
             "toggle_dark_mode" => Self::ToggleDarkMode,
             "rotate_cw" => Self::RotateCw,
             "rotate_ccw" => Self::RotateCcw,
@@ -215,6 +225,8 @@ impl Command {
             "open_document" => Self::OpenDocument,
             "open_recent" => Self::OpenRecent,
             "print" => Self::Print,
+            "save_copy" => Self::SaveCopy,
+            "document_info" => Self::DocumentInfo,
             "open_keys_config" => Self::OpenKeysConfig,
             "open_prefs_config" => Self::OpenPrefsConfig,
             "search" => Self::Search,
@@ -617,5 +629,29 @@ mod tests {
         assert_eq!((cq.key, cq.ctrl), (Key::Q, true));
         let f9 = Stroke::parse_token("<f9>").unwrap();
         assert_eq!(f9.key, Key::F9);
+    }
+
+    #[test]
+    fn parses_view_and_file_bindings() {
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::F12, false, false), 0),
+            Some((Command::FitPage, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::F5, false, false), 0),
+            Some((Command::TogglePresentation, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::S, true, false), 0),
+            Some((Command::SaveCopy, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::I, false, false), 0),
+            Some((Command::DocumentInfo, 1))
+        );
     }
 }

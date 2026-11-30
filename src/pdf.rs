@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use mupdf::pdf::PdfDocument as MuPdfDocument;
 use mupdf::text_page::TextBlockType;
 use mupdf::{
-    Colorspace, DestinationKind, Matrix, Outline, Quad, TextExtractOptions, TextPageFlags,
+    Colorspace, DestinationKind, Matrix, MetadataName, Outline, Quad, TextExtractOptions,
+    TextPageFlags,
 };
 
 #[derive(Clone, Debug)]
@@ -200,6 +201,18 @@ impl LinkHit {
     }
 }
 
+/// The /Info fields shown by the Document Info dialog. Kept as plain strings
+/// so the UI never has to hold a MuPDF handle.
+#[derive(Clone, Debug, Default)]
+pub struct PdfMetadata {
+    pub title: String,
+    pub author: String,
+    pub subject: String,
+    pub producer: String,
+    pub creator: String,
+    pub encryption: String,
+}
+
 pub struct PdfDocument {
     inner: MuPdfDocument,
     pub page_count: usize,
@@ -209,8 +222,32 @@ pub struct PdfDocument {
 
 impl PdfDocument {
     pub fn open(path: &Path) -> Result<Self> {
-        let inner = MuPdfDocument::open(&path.to_string_lossy().to_string())
-            .with_context(|| format!("opening PDF {}", path.display()))?;
+        let inner = Self::raw_open(path)?;
+        Self::from_inner(inner)
+    }
+
+    /// Check whether a file needs a password without fully loading it. MuPDF
+    /// can open an encrypted document but cannot read its pages until a
+    /// password has been supplied, so this probe lets the UI show a prompt
+    /// instead of a generic "open failed" error.
+    pub fn needs_password(path: &Path) -> Result<bool> {
+        Ok(Self::raw_open(path)?.needs_password()?)
+    }
+
+    pub fn open_with_password(path: &Path, password: &str) -> Result<Self> {
+        let mut inner = Self::raw_open(path)?;
+        if inner.needs_password()? && !inner.authenticate(password)? {
+            anyhow::bail!("wrong password for {}", path.display());
+        }
+        Self::from_inner(inner)
+    }
+
+    fn raw_open(path: &Path) -> Result<MuPdfDocument> {
+        MuPdfDocument::open(&path.to_string_lossy().to_string())
+            .with_context(|| format!("opening PDF {}", path.display()))
+    }
+
+    fn from_inner(inner: MuPdfDocument) -> Result<Self> {
         let count = inner.page_count().context("reading page count")?.max(0) as usize;
         let mut page_sizes = Vec::with_capacity(count);
         let mut page_labels = Vec::with_capacity(count);
@@ -235,6 +272,18 @@ impl PdfDocument {
             page_sizes,
             page_labels,
         })
+    }
+
+    pub fn metadata(&self) -> PdfMetadata {
+        let get = |name: MetadataName| self.inner.metadata(name).unwrap_or_default();
+        PdfMetadata {
+            title: get(MetadataName::Title),
+            author: get(MetadataName::Author),
+            subject: get(MetadataName::Subject),
+            producer: get(MetadataName::Producer),
+            creator: get(MetadataName::Creator),
+            encryption: get(MetadataName::Encryption),
+        }
     }
 
     pub fn page_size(&self, page: usize) -> (f32, f32) {
@@ -688,6 +737,21 @@ mod tests {
         assert_eq!((w90, h90), (h0, w0));
         assert_eq!(rgba90.len(), rgba0.len());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn password_protected_pdf_needs_authentication() {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/encrypted.pdf"
+        ));
+        assert!(PdfDocument::needs_password(path).unwrap());
+        assert!(PdfDocument::open_with_password(path, "wrong-password").is_err());
+        let doc = PdfDocument::open_with_password(path, "123456").unwrap();
+        assert_eq!(doc.page_count, 1);
+        let (w, h) = doc.page_size(0);
+        assert!(w > 0.0 && h > 0.0);
+        assert!(!doc.metadata().encryption.is_empty());
     }
 
     #[test]

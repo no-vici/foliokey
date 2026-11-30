@@ -1,3 +1,19 @@
+# foliokey 0.3.0
+
+Adds four Xreader-style reading features while keeping Foliokey's keyboard-first, minimal design.
+
+## Highlights
+
+- **Password-protected PDFs:** encrypted documents no longer fail to open; Foliokey shows a masked password prompt at the bottom. Wrong passwords simply retry, and accepted passwords are remembered for the session (never written to disk) so reloads and history jumps keep working. Works for both user and owner-password PDFs.
+- **Fit Page (`<f12>` / `fit_page`):** zoom so the whole page — or a facing-page row in dual layout — fits inside the viewport in both directions.
+- **Presentation mode (`<f5>` / `toggle_presentation`):** fullscreen, status-bar hidden, one page at a time. Space / `<pagedown>` / `→` next, `<pageup>` / `←` back, `<home>`/`<end>`, `f5`/`Esc` to exit; previous zoom, sidebar, page and fullscreen are restored on exit.
+- **Save a Copy (`<C-s>` / `save_copy`):** save a copy of the open PDF to a chosen folder — handy for files opened from a browser cache or `/tmp`.
+- **Document Info (`i` / `document_info`):** small movable dialog with file path, title, page count, current page size (pt + mm), rotation, MD5, encryption, and PDF /Info fields (PDF title, author, subject, producer, creator).
+
+All commands are also in the `:` command palette. Existing `keys.config` files pick up the new defaults automatically on next launch.
+
+---
+
 # foliokey 0.2.0
 
 A follow-up release for **foliokey**, a keyboard-first PDF reader written in Rust with egui and MuPDF. It keeps the Sioyek-style workflow while adding page rotation, global mark management, smart-case search and macOS Finder integration.

@@ -17,7 +17,8 @@ use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
 use crate::pdf::{
     apply_dark_mode, is_case_sensitive_query, normalize_rotation, rotate_point,
-    search_text_matches, unrotate_point, PdfDocument, RectPoints, SearchHit, SelectableChar, Word,
+    search_text_matches, unrotate_point, PdfDocument, PdfMetadata, RectPoints, SearchHit,
+    SelectableChar, Word,
 };
 use crate::print::PrintDialog;
 use crate::util::{
@@ -75,7 +76,13 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "<f10> · fit ignoring margins",
         Command::FitWidthNoMargins,
     ),
+    ("fit_page", "<f12> · fit whole page", Command::FitPage),
     ("toggle_fullscreen", "<f11>", Command::ToggleFullscreen),
+    (
+        "toggle_presentation",
+        "<f5> · slide show",
+        Command::TogglePresentation,
+    ),
     ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
     (
         "rotate_cw",
@@ -106,6 +113,16 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("open_document", "o · pick a PDF", Command::OpenDocument),
     ("open_recent", "O · recent documents", Command::OpenRecent),
     ("print", "<C-p> · print dialog", Command::Print),
+    (
+        "save_copy",
+        "<C-s> · save a copy of this PDF",
+        Command::SaveCopy,
+    ),
+    (
+        "document_info",
+        "i · path, page size, metadata, MD5",
+        Command::DocumentInfo,
+    ),
     (
         "open_keys_config",
         "palette only · edit keys.config",
@@ -201,12 +218,24 @@ enum PromptKind {
     SetMark,
     GotoMark,
     Highlight,
+    /// User/master password for an encrypted PDF. Text is masked on screen.
+    Password,
 }
 
 struct Prompt {
     kind: PromptKind,
     label: &'static str,
     text: String,
+}
+
+/// View state restored when leaving `f5` presentation mode.
+struct PresentationState {
+    page: usize,
+    x: f32,
+    y: f32,
+    zoom: f32,
+    show_sidebar: bool,
+    fullscreen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +248,7 @@ enum RenderMsg {
     OpenDoc {
         gen: u64,
         path: PathBuf,
+        password: Option<String>,
     },
     RenderPage {
         gen: u64,
@@ -256,9 +286,16 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
 
         while let Ok(msg) = req_rx.recv() {
             match msg {
-                RenderMsg::OpenDoc { gen, path } => {
+                RenderMsg::OpenDoc {
+                    gen,
+                    path,
+                    password,
+                } => {
                     current_gen = gen;
-                    worker_doc = PdfDocument::open(&path).ok();
+                    worker_doc = match password {
+                        Some(pass) => PdfDocument::open_with_password(&path, &pass).ok(),
+                        None => PdfDocument::open(&path).ok(),
+                    };
                 }
                 RenderMsg::RenderPage {
                     gen,
@@ -531,6 +568,11 @@ pub struct FoliokeyApp {
     doc_id: Option<i64>,
     doc_path: Option<PathBuf>,
     doc_mtime: Option<SystemTime>,
+    /// Passwords already accepted this session, keyed by canonical path. They
+    /// are deliberately never written to disk, and let history/marks reopen an
+    /// encrypted document without prompting again.
+    passwords: HashMap<PathBuf, String>,
+    pending_password_path: Option<PathBuf>,
     /// Paths sent by macOS `application:openFiles:` (Finder double-click).
     external_open_rx: Receiver<PathBuf>,
     last_reload_check: Instant,
@@ -597,6 +639,8 @@ pub struct FoliokeyApp {
 
     status: String,
     show_help: bool,
+    show_document_info: bool,
+    pending_save_copy: bool,
     show_sidebar: bool,
     sidebar_mode: SidebarMode,
     /// Rectangle from the previous frame, used to keep wheel events inside the
@@ -608,7 +652,10 @@ pub struct FoliokeyApp {
     held_cmd: Option<Command>,
     held_first_frame: bool,
     fullscreen: bool,
-    toggle_fullscreen: bool,
+    fullscreen_target: Option<bool>,
+    presentation: bool,
+    presentation_saved: Option<PresentationState>,
+    pending_fit_page: bool,
     dark_mode: bool,
     history: Vec<HistoryEntry>,
     history_index: usize,
@@ -629,6 +676,8 @@ impl FoliokeyApp {
             doc_id: None,
             doc_path: None,
             doc_mtime: None,
+            passwords: HashMap::new(),
+            pending_password_path: None,
             external_open_rx,
             last_reload_check: Instant::now(),
             page_tops: Vec::new(),
@@ -677,6 +726,8 @@ impl FoliokeyApp {
             pending_export: None,
             status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
             show_help: false,
+            show_document_info: false,
+            pending_save_copy: false,
             show_sidebar: false,
             sidebar_mode: SidebarMode::Thumbnails,
             sidebar_rect: None,
@@ -686,7 +737,10 @@ impl FoliokeyApp {
             held_cmd: None,
             held_first_frame: false,
             fullscreen: false,
-            toggle_fullscreen: false,
+            fullscreen_target: None,
+            presentation: false,
+            presentation_saved: None,
+            pending_fit_page: false,
             dark_mode,
             history: Vec::new(),
             history_index: 0,
@@ -694,16 +748,16 @@ impl FoliokeyApp {
         };
         if let Some(path) = initial_file {
             match app.open_document(&path) {
-                Ok(()) => {
+                Ok(true) => {
                     let entry = app.current_entry();
                     app.push_history(entry);
                 }
+                Ok(false) => {} // password prompt is already showing
                 Err(e) => app.status = format!("open failed: {e}"),
             }
         } else if let Some(recent) = app.db.recent(1)?.into_iter().next() {
             let path = PathBuf::from(&recent.path);
-            if path.exists() {
-                app.open_document(&path)?;
+            if path.exists() && app.open_document(&path)? {
                 let entry = app.current_entry();
                 app.push_history(entry);
                 app.status = format!("Restored {}", recent.title);
@@ -987,9 +1041,13 @@ impl FoliokeyApp {
         self.remember_current();
         let same_doc = self.doc_path.as_deref() == Some(path);
         if !same_doc {
-            if let Err(e) = self.open_document(path) {
-                self.status = format!("open failed: {e}");
-                return;
+            match self.open_document(path) {
+                Ok(true) => {}
+                Ok(false) => return, // password prompt shown; retry lands here again
+                Err(e) => {
+                    self.status = format!("open failed: {e}");
+                    return;
+                }
             }
         }
         let (x, y) = if x.is_nan() {
@@ -1007,12 +1065,16 @@ impl FoliokeyApp {
         self.finish_navigation();
     }
 
-    fn open_document_with_history(&mut self, path: &Path) -> Result<()> {
+    /// Open a document and record the navigation, unless an encrypted file is
+    /// waiting for a password (in which case no new history entry is added).
+    fn open_document_with_history(&mut self, path: &Path) -> Result<bool> {
         self.remember_current();
-        self.open_document(path)?;
-        let entry = self.current_entry();
-        self.push_history(entry);
-        Ok(())
+        let opened = self.open_document(path)?;
+        if opened {
+            let entry = self.current_entry();
+            self.push_history(entry);
+        }
+        Ok(opened)
     }
 
     fn go_history(&mut self, direction: isize) {
@@ -1030,9 +1092,13 @@ impl FoliokeyApp {
         let entry = self.history[target].clone();
         if let Some(path) = &entry.path {
             if self.doc_path.as_deref() != Some(path.as_path()) {
-                if let Err(e) = self.open_document(path) {
-                    self.status = format!("history open failed: {e}");
-                    return;
+                match self.open_document(path) {
+                    Ok(true) => {}
+                    Ok(false) => return, // password prompt takes over
+                    Err(e) => {
+                        self.status = format!("history open failed: {e}");
+                        return;
+                    }
                 }
             }
         }
@@ -1084,6 +1150,99 @@ impl FoliokeyApp {
         self.clamp_scroll();
     }
 
+    /// Fit the current page (or facing-page row) inside the viewport. This is
+    /// the `f12` command and also the zoom used when entering presentation.
+    fn fit_page_at(&mut self, page: usize) {
+        let group_w = self.page_group_width.get(page).copied().unwrap_or(0.0);
+        let row_h = self.page_row_height.get(page).copied().unwrap_or(0.0);
+        let group_pts_w = (group_w / self.zoom).max(1.0);
+        let row_pts_h = (row_h / self.zoom).max(1.0);
+        let status_h = if self.presentation {
+            0.0
+        } else {
+            STATUS_BAR_HEIGHT
+        };
+        let avail_w = (self.viewport.x - 40.0).max(1.0);
+        let avail_h = (self.viewport.y - status_h - 40.0).max(1.0);
+        let zoom = (avail_w / group_pts_w)
+            .min(avail_h / row_pts_h)
+            .clamp(0.25, 8.0);
+        self.set_zoom(zoom);
+        self.offset_x = 0.0;
+        self.offset_y = self.page_top(page);
+        self.clamp_scroll();
+    }
+
+    fn enter_presentation(&mut self) {
+        if self.doc.is_none() {
+            self.status = "no document open".to_string();
+            return;
+        }
+        let (page, x, y) = self.current_position();
+        let total = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
+        self.presentation_saved = Some(PresentationState {
+            page,
+            x,
+            y,
+            zoom: self.zoom,
+            show_sidebar: self.show_sidebar,
+            fullscreen: self.fullscreen,
+        });
+        self.presentation = true;
+        self.show_sidebar = false;
+        self.show_help = false;
+        self.show_document_info = false;
+        self.prompt = None;
+        self.selector = None;
+        self.print_dialog.open = false;
+        self.fullscreen_target = Some(true);
+        // Fit after this frame's sidebar/fullscreen change has resized the
+        // central panel; a one-shot flag consumed in `ui`.
+        self.pending_fit_page = true;
+        self.status = format!(
+            "presentation · page {}/{} · Space/→ next, F5/Esc exit",
+            page + 1,
+            total
+        );
+    }
+
+    fn exit_presentation(&mut self) {
+        if !self.presentation {
+            return;
+        }
+        self.presentation = false;
+        if let Some(saved) = self.presentation_saved.take() {
+            self.fullscreen_target = Some(saved.fullscreen);
+            self.zoom = saved.zoom;
+            self.show_sidebar = saved.show_sidebar;
+            self.rebuild_layout();
+            self.scroll_to(saved.page, saved.x, saved.y);
+        } else {
+            self.fullscreen_target = Some(false);
+        }
+        self.status = "presentation off".to_string();
+    }
+
+    fn presentation_page(&mut self, delta: isize) {
+        let (page, _, _) = self.current_position();
+        let target = page as isize + delta;
+        self.presentation_goto(target.max(0) as usize);
+    }
+
+    fn presentation_goto(&mut self, page: usize) {
+        let total = self.doc.as_ref().map(|d| d.page_count).unwrap_or(0);
+        if total == 0 {
+            return;
+        }
+        let target = page.min(total - 1);
+        self.remember_current();
+        self.offset_y = self.page_top(target);
+        self.offset_x = 0.0;
+        self.clamp_scroll();
+        self.finish_navigation();
+        self.status = format!("slide {}/{}", target + 1, total);
+    }
+
     /// Rotate the displayed page while keeping the same PDF point under the
     /// top-centre of the viewport. The stored annotations stay at 0°.
     fn rotate_by(&mut self, delta: i16) {
@@ -1123,24 +1282,68 @@ impl FoliokeyApp {
 
     // ---------------------------------------------------------------- documents
 
-    fn open_document(&mut self, path: &std::path::Path) -> Result<()> {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let sum = checksum(&path)?;
-        let doc = PdfDocument::open(&path)?;
-        let title = title_from_path(&path);
+    /// Open a document without a password. Returns `false` when an encrypted
+    /// PDF made us show the password prompt instead of loading the file.
+    fn open_document(&mut self, path: &std::path::Path) -> Result<bool> {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let password = self.passwords.get(&canonical).cloned();
+        self.open_document_impl(&canonical, password.as_deref())
+    }
+
+    /// Open after the user supplied a password, remembering it for this session
+    /// so reloads and history jumps do not prompt again.
+    fn open_document_with_password(&mut self, path: &std::path::Path, pass: &str) -> Result<bool> {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let opened = self.open_document_impl(&canonical, Some(pass))?;
+        if opened {
+            self.passwords.insert(canonical, pass.to_string());
+        }
+        Ok(opened)
+    }
+
+    fn open_document_impl(
+        &mut self,
+        path: &std::path::Path,
+        password: Option<&str>,
+    ) -> Result<bool> {
+        let sum = checksum(path)?;
+        let doc = match password {
+            Some(pass) => PdfDocument::open_with_password(path, pass)?,
+            None => match PdfDocument::open(path) {
+                Ok(doc) => doc,
+                Err(err) => {
+                    if PdfDocument::needs_password(path).unwrap_or(false) {
+                        self.pending_password_path = Some(path.to_path_buf());
+                        self.prompt = Some(Prompt {
+                            kind: PromptKind::Password,
+                            label: "password:",
+                            text: String::new(),
+                        });
+                        self.status = format!(
+                            "{} is encrypted — enter its password",
+                            title_from_path(path)
+                        );
+                        return Ok(false);
+                    }
+                    return Err(err);
+                }
+            },
+        };
+        let title = title_from_path(path);
         let id = self
             .db
-            .upsert_document(&path, &sum, &title, doc.page_count as i32)?;
+            .upsert_document(path, &sum, &title, doc.page_count as i32)?;
         let saved = self.db.document_by_id(id)?;
         self.doc_gen = self.doc_gen.wrapping_add(1);
         let _ = self.render_tx.send(RenderMsg::OpenDoc {
             gen: self.doc_gen,
             path: path.to_path_buf(),
+            password: password.map(str::to_string),
         });
         self.doc = Some(doc);
         self.doc_id = Some(id);
         self.doc_path = Some(path.to_path_buf());
-        self.doc_mtime = Self::file_mtime(&path);
+        self.doc_mtime = Self::file_mtime(path);
         self.last_reload_check = Instant::now();
         // Rotation is a per-session view setting; a newly opened file starts
         // upright. Reloads restore the previous angle explicitly.
@@ -1173,8 +1376,9 @@ impl FoliokeyApp {
         self.redo_stack.clear();
         self.reload_annotations()?;
         self.clamp_scroll();
+        self.pending_password_path = None;
         self.status = format!("Opened {}", title);
-        Ok(())
+        Ok(true)
     }
 
     fn reload_annotations(&mut self) -> Result<()> {
@@ -1216,7 +1420,7 @@ impl FoliokeyApp {
             let _ = self.db.refresh_checksum(&path, &sum);
         }
         match self.open_document(&path) {
-            Ok(()) => {
+            Ok(true) => {
                 self.doc_mtime = Some(mtime);
                 self.rotation = rotation;
                 self.rebuild_layout();
@@ -1225,6 +1429,7 @@ impl FoliokeyApp {
                 self.clamp_scroll();
                 self.status = "document reloaded".to_string();
             }
+            Ok(false) => {} // a password prompt is now waiting
             Err(e) => self.status = format!("reload failed: {e}"),
         }
     }
@@ -1471,6 +1676,28 @@ impl FoliokeyApp {
             return;
         }
 
+        if self.show_document_info {
+            self.clear_held();
+            if key == Key::Escape || key == Key::I {
+                self.show_document_info = false;
+                self.suppress_next_text = true;
+            }
+            return;
+        }
+
+        if self.presentation {
+            self.clear_held();
+            match key {
+                Key::F5 | Key::Escape => self.exit_presentation(),
+                Key::Space | Key::PageDown | Key::ArrowRight => self.presentation_page(1),
+                Key::PageUp | Key::ArrowLeft => self.presentation_page(-1),
+                Key::Home => self.presentation_goto(0),
+                Key::End => self.presentation_goto(usize::MAX),
+                _ => {}
+            }
+            return;
+        }
+
         if self.prompt.is_some() || self.selector.is_some() {
             self.clear_held();
         }
@@ -1634,6 +1861,11 @@ impl FoliokeyApp {
                     self.open_print_dialog();
                 }
             }
+            Command::SaveCopy => self.pending_save_copy = true,
+            Command::DocumentInfo => {
+                self.suppress_next_text = true;
+                self.show_document_info = !self.show_document_info;
+            }
             Command::GotoBeginning => {
                 if n > 1 {
                     self.navigate_to_page(n.saturating_sub(1), 0.0);
@@ -1753,7 +1985,23 @@ impl FoliokeyApp {
                     }
                 }
             }
-            Command::ToggleFullscreen => self.toggle_fullscreen = true,
+            Command::FitPage => {
+                if self.doc.is_none() {
+                    self.status = "no document open".to_string();
+                } else {
+                    let (page, _, _) = self.current_position();
+                    self.fit_page_at(page);
+                    self.status = format!("fit page · {}%", (self.zoom * 100.0) as i32);
+                }
+            }
+            Command::ToggleFullscreen => self.fullscreen_target = Some(!self.fullscreen),
+            Command::TogglePresentation => {
+                if self.presentation {
+                    self.exit_presentation();
+                } else {
+                    self.enter_presentation();
+                }
+            }
             Command::ToggleDarkMode => {
                 self.dark_mode = !self.dark_mode;
                 self.clear_render_cache();
@@ -1992,6 +2240,27 @@ impl FoliokeyApp {
                 let kind = text.chars().next().unwrap_or('a').to_ascii_lowercase();
                 self.add_highlight(kind);
             }
+            PromptKind::Password => {
+                let Some(path) = self.pending_password_path.take() else {
+                    return;
+                };
+                match self.open_document_with_password(&path, &prompt.text) {
+                    Ok(true) => {
+                        let entry = self.current_entry();
+                        self.push_history(entry);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        self.status = format!("password failed: {e} — try again");
+                        self.pending_password_path = Some(path);
+                        self.prompt = Some(Prompt {
+                            kind: PromptKind::Password,
+                            label: "password:",
+                            text: String::new(),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -2028,9 +2297,15 @@ impl FoliokeyApp {
             return false;
         }
         self.remember_current();
-        if self.doc_path.as_deref() != Some(path.as_path()) && self.open_document(&path).is_err() {
-            self.status = format!("could not open document for mark {symbol}");
-            return false;
+        if self.doc_path.as_deref() != Some(path.as_path()) {
+            match self.open_document(&path) {
+                Ok(true) => {}
+                Ok(false) => return false, // password prompt takes over
+                Err(_) => {
+                    self.status = format!("could not open document for mark {symbol}");
+                    return false;
+                }
+            }
         }
         self.set_zoom(mark.zoom);
         let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
@@ -2888,6 +3163,31 @@ impl FoliokeyApp {
         }
     }
 
+    /// Copy the open PDF to a location chosen by the user. Useful when the
+    /// file came from a browser cache or /tmp and should be kept permanently.
+    fn save_copy(&mut self) {
+        let Some(source) = self.doc_path.clone() else {
+            self.status = "no document open".to_string();
+            return;
+        };
+        let name = source
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".to_string());
+        let Some(target) = rfd::FileDialog::new()
+            .set_file_name(&name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            self.status = "save a copy cancelled".to_string();
+            return;
+        };
+        match std::fs::copy(&source, &target) {
+            Ok(_) => self.status = format!("copy saved to {}", target.display()),
+            Err(e) => self.status = format!("save a copy failed: {e}"),
+        }
+    }
+
     // ---------------------------------------------------------------- selectors
 
     fn open_recent_selector(&mut self) {
@@ -3375,13 +3675,15 @@ impl FoliokeyApp {
             self.pending_yank = false;
             ctx.copy_text(self.selection_text.trim().to_string());
         }
-        if self.toggle_fullscreen {
-            self.toggle_fullscreen = false;
-            let current = ctx
-                .input(|input| input.viewport().fullscreen)
-                .unwrap_or(self.fullscreen);
-            self.fullscreen = !current;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        if let Some(current) = ctx.input(|input| input.viewport().fullscreen) {
+            self.fullscreen = current;
+        }
+        if let Some(target) = self.fullscreen_target.take() {
+            self.fullscreen = target;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target));
+        }
+        if std::mem::take(&mut self.pending_save_copy) {
+            self.save_copy();
         }
         if self.open_dialog {
             self.open_dialog = false;
@@ -3398,7 +3700,7 @@ impl FoliokeyApp {
             self.save_annotations(format);
         }
 
-        if self.show_sidebar {
+        if self.show_sidebar && !self.presentation {
             let panel_frame = egui::Frame::new().fill(self.status_bg()).inner_margin(8.0);
             let response = egui::Panel::left("foliokey-side-pane")
                 .default_size(220.0)
@@ -3413,20 +3715,34 @@ impl FoliokeyApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
             self.viewport = rect.size();
+            if self.pending_fit_page {
+                self.pending_fit_page = false;
+                let (page, _, _) = self.current_position();
+                self.fit_page_at(page);
+                if self.presentation {
+                    self.offset_x = 0.0;
+                    self.offset_y = self.page_top(page);
+                    self.clamp_scroll();
+                }
+            }
             ui.painter().rect_filled(rect, 0.0, self.ui_bg());
 
-            let content_rect = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.max.x, rect.max.y - STATUS_BAR_HEIGHT),
-            );
+            let status_h = if self.presentation {
+                0.0
+            } else {
+                STATUS_BAR_HEIGHT
+            };
+            let content_rect =
+                Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - status_h));
             let (track, thumb) = self.scrollbar_geometry(content_rect);
             let scrollbar = ui.interact(
                 track,
                 ui.scope_id().with("foliokey-scrollbar"),
                 Sense::click_and_drag(),
             );
-            let claimed = self.doc.is_some() && Self::scrollbar_claimed(&scrollbar);
-            if self.doc.is_some() {
+            let claimed =
+                !self.presentation && self.doc.is_some() && Self::scrollbar_claimed(&scrollbar);
+            if self.doc.is_some() && !self.presentation {
                 self.handle_scrollbar(&scrollbar, track, thumb);
             }
 
@@ -3443,8 +3759,10 @@ impl FoliokeyApp {
                 self.update_selection_drag(&ctx, content_rect, claimed);
             }
             let painter = ui.painter();
-            self.draw_status(painter, rect);
-            self.paint_scrollbar(painter, track, thumb);
+            if !self.presentation {
+                self.draw_status(painter, rect);
+                self.paint_scrollbar(painter, track, thumb);
+            }
             if let Some(prompt) = &self.prompt {
                 self.draw_prompt(painter, rect, prompt);
             }
@@ -3459,6 +3777,7 @@ impl FoliokeyApp {
         }
         self.draw_help(&ctx);
         self.draw_print_dialog(&ctx);
+        self.draw_document_info(&ctx);
         if self.last_save.elapsed().as_secs() > 5 {
             self.persist();
         }
@@ -4170,7 +4489,12 @@ impl FoliokeyApp {
                 Color32::from_gray(248)
             },
         );
-        let text = format!("{} {}_", prompt.label, prompt.text);
+        let shown = if prompt.kind == PromptKind::Password {
+            "*".repeat(prompt.text.chars().count())
+        } else {
+            prompt.text.clone()
+        };
+        let text = format!("{} {}_", prompt.label, shown);
         painter.text(
             r.min + Vec2::new(10.0, 5.0),
             Align2::LEFT_TOP,
@@ -4247,6 +4571,91 @@ impl FoliokeyApp {
         }
     }
 
+    /// Small, movable dialog with the facts people usually ask about a PDF:
+    /// where it is, how big its pages are, and which MD5 Sioyek-style records
+    /// are keyed on.
+    fn draw_document_info(&mut self, ctx: &egui::Context) {
+        if !self.show_document_info {
+            return;
+        }
+        let (page_count, size, metadata) = match &self.doc {
+            Some(doc) => {
+                let (page, _, _) = self.current_position();
+                (doc.page_count, doc.page_size(page), doc.metadata())
+            }
+            None => (0, (0.0, 0.0), PdfMetadata::default()),
+        };
+        let path = self
+            .doc_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let title = self
+            .doc_id
+            .and_then(|id| self.db.document_by_id(id).ok().flatten())
+            .map(|r| r.title)
+            .unwrap_or_default();
+        let md5 = self
+            .doc_path
+            .as_ref()
+            .and_then(|p| checksum(p).ok())
+            .unwrap_or_default();
+        let encryption = if metadata.encryption.is_empty() {
+            "none".to_string()
+        } else {
+            metadata.encryption.clone()
+        };
+
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("Document info")
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .default_size(Vec2::new(540.0, 440.0))
+            .resizable(true)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::Grid::new("foliokey-document-info")
+                    .num_columns(2)
+                    .spacing(Vec2::new(14.0, 6.0))
+                    .show(ui, |ui| {
+                        let mut row = |label: &str, value: String| {
+                            ui.label(label);
+                            ui.label(value);
+                            ui.end_row();
+                        };
+                        row("File", title);
+                        row("Path", path);
+                        row("Pages", page_count.to_string());
+                        row(
+                            "Page size",
+                            format!(
+                                "{:.0} × {:.0} pt ({:.0} × {:.0} mm)",
+                                size.0,
+                                size.1,
+                                size.0 * 25.4 / 72.0,
+                                size.1 * 25.4 / 72.0
+                            ),
+                        );
+                        row("Rotation", format!("{}°", self.rotation));
+                        row("MD5", md5);
+                        row("Encryption", encryption);
+                        row("PDF title", metadata.title);
+                        row("Author", metadata.author);
+                        row("Subject", metadata.subject);
+                        row("Producer", metadata.producer);
+                        row("Creator", metadata.creator);
+                    });
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.show_document_info = false;
+        }
+    }
+
     fn draw_help(&mut self, ctx: &egui::Context) {
         if !self.show_help {
             return;
@@ -4270,11 +4679,15 @@ impl FoliokeyApp {
                     "n / N         next / previous search result",
                     "+ / -         zoom in / out (Ctrl+wheel too)",
                     "<f9>/<f10>    fit with / without margins",
+                    "<f12>         fit whole page",
+                    "<f5>          presentation (Space/→ next, Esc exit)",
                     "<f8>/<f11>    dark mode / fullscreen",
                     "<S-v>         cycle page layout",
                     "vs / ve / vo  single / even-left / odd-left dual page",
                     "o / O         open file / recent documents",
                     "<C-p>         print dialog",
+                    "<C-s>         save a copy of this PDF",
+                    "i             document info (path, size, MD5)",
                     "m / `         set / jump to mark (uppercase = global)",
                     "b / gb / gB   bookmark / list here / list all",
                     "db            delete closest bookmark, or selected row in gb/gB",

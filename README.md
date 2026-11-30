@@ -48,12 +48,15 @@ A keyboard-first PDF reader that remembers where you were.
 | `n` / `N` | Next / previous search result (`10n` works) |
 | `/` / `<C-f>` | Search |
 | `+` / `=` / `Shift+=` / `Ctrl+wheel` / `-` | Zoom in / out |
-| `<f9>` / `<f10>` | Fit width with / without white margins |
+| `<f9>` / `<f10>` / `<f12>` | Fit width with / without white margins / fit whole page |
+| `<f5>` | Presentation: fullscreen, one page at a time (Space/→ next, ←/PageUp back, F5/Esc exit) |
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `<C-b>` | Toggle left side pane (dropdown: thumbnails / annotations / bookmarks / marks / TOC) |
 | `<S-v>` / `vs` / `ve` / `vo` | Cycle layout / single / even-left / odd-left dual page |
-| `o` / `O` | Open file / recent documents |
+| `o` / `O` | Open file / recent documents (encrypted PDFs prompt for a password) |
 | `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
+| `<C-s>` | Save a copy of the open PDF to another folder |
+| `i` | Document info: path, page count, page size, PDF metadata, MD5 |
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
 | `b` / `gb` / `gB` / `db` | Add / list here / list all / delete closest bookmark (or selected row in `gb`/`gB`) |

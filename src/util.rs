@@ -229,10 +229,17 @@ pub fn ensure_keymap() -> Result<()> {
         "<f10>",
         "fit_width",
     );
+    add("fit_page            <f12>", "fit_page", "<f12>", "");
     add(
         "toggle_fullscreen   <f11>",
         "toggle_fullscreen",
         "<f11>",
+        "",
+    );
+    add(
+        "toggle_presentation <f5>",
+        "toggle_presentation",
+        "<f5>",
         "",
     );
     add("toggle_dark_mode    <f8>", "toggle_dark_mode", "<f8>", "");
@@ -250,6 +257,8 @@ pub fn ensure_keymap() -> Result<()> {
     add("open_document       o", "open_document", "o", "");
     add("open_recent         O", "open_recent", "O", "");
     add("print               <C-p>", "print", "<C-p>", "");
+    add("save_copy           <C-s>", "save_copy", "<C-s>", "");
+    add("document_info       i", "document_info", "i", "");
     add("search              /", "search", "/", "");
     add("search              <C-f>", "search", "<C-f>", "");
     add("next_item           n", "next_item", "n", "");
