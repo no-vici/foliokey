@@ -12,6 +12,7 @@ A keyboard-first PDF reader that remembers where you were.
 
 - Continuous vertical document view with smooth wheel scrolling and a thin right-edge progress bar (drag to jump; bookmark/highlight ticks)
 - Page layouts: single page, dual page with even pages on left (book) or odd pages on left (presentation)
+- Optional left side pane (`<C-b>`) with a dropdown for thumbnails, annotations, bookmarks, marks and the table of contents
 - Rotate the view with `r` / `R`; annotations are stored in the PDF's original coordinates
 - Vim-style key chords and count prefixes (`gg`, `G`, `n`, `N`, `150gg`, ...)
 - `o` opens a PDF; `O` opens a fuzzy recent-document picker; on macOS you can also open a PDF from Finder or drag it onto the app
@@ -49,12 +50,14 @@ A keyboard-first PDF reader that remembers where you were.
 | `+` / `=` / `Shift+=` / `Ctrl+wheel` / `-` | Zoom in / out |
 | `<f9>` / `<f10>` | Fit width with / without white margins |
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
+| `<C-b>` | Toggle left side pane (dropdown: thumbnails / annotations / bookmarks / marks / TOC) |
 | `<S-v>` / `vs` / `ve` / `vo` | Cycle layout / single / even-left / odd-left dual page |
 | `o` / `O` | Open file / recent documents |
 | `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
-| `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
+| `b` / `gb` / `gB` / `db` | Add / list here / list all / delete closest bookmark (or selected row in `gb`/`gB`) |
+| `gb` then `db` | Delete the selected bookmark directly from the list |
 | drag / double-click / triple-click / Shift+click | Select text / word / line / extend (across pages) |
 | drag right-edge progress bar | Jump to a document position |
 | Ctrl/Cmd+click | Follow an internal PDF link |

@@ -59,7 +59,10 @@ pub struct Db {
 impl Db {
     pub fn open() -> Result<Self> {
         std::fs::create_dir_all(data_dir())?;
-        let conn = Connection::open(database_path())?;
+        Self::from_conn(Connection::open(database_path())?)
+    }
+
+    fn from_conn(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -587,5 +590,32 @@ impl Db {
             })
             .optional()?;
         Ok(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn in_memory() -> Db {
+        Db::from_conn(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn delete_bookmark_removes_only_requested_id() {
+        let db = in_memory();
+        let doc = db
+            .upsert_document(Path::new("/tmp/a.pdf"), "sum-a", "a", 10)
+            .unwrap();
+        let first = db.add_bookmark(doc, "first", 1, 10.0, 20.0).unwrap();
+        let second = db.add_bookmark(doc, "second", 2, 30.0, 40.0).unwrap();
+
+        db.delete_bookmark(first).unwrap();
+
+        assert!(db.bookmark_by_id(first).unwrap().is_none());
+        assert_eq!(db.bookmark_by_id(second).unwrap().unwrap().desc, "second");
+        let remaining = db.bookmarks(doc).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second);
     }
 }
