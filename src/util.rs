@@ -260,6 +260,8 @@ pub fn ensure_keymap() -> Result<()> {
     add("delete_bookmark     db", "delete_bookmark", "db", "");
     add("set_mark            m", "set_mark", "m", "");
     add("goto_mark           `", "goto_mark", "`", "");
+    add("show_marks          gm", "show_marks", "gm", "");
+    add("delete_mark         dm", "delete_mark", "dm", "");
     add(
         "add_highlight       h <enter>",
         "add_highlight",

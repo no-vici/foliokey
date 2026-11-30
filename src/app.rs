@@ -131,6 +131,12 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     ("set_mark", "m + symbol", Command::SetMark),
     ("goto_mark", "` + symbol", Command::GotoMark),
+    ("show_marks", "gm · marks in all files", Command::ShowMarks),
+    (
+        "delete_mark",
+        "dm · choose a mark to delete",
+        Command::DeleteMark,
+    ),
     (
         "add_highlight",
         "select text, then h + a-z",
@@ -304,6 +310,7 @@ enum SelectorKind {
     Recent,
     Bookmarks,
     Highlights,
+    Marks,
     Commands,
     Toc,
 }
@@ -313,6 +320,12 @@ enum SelectorAction {
     OpenDoc(PathBuf),
     GotoBookmark(i64),
     GotoHighlight(i64),
+    /// `doc_id` is the document that owns the mark, even when it is not the
+    /// currently open one; `dm` must delete from that exact document.
+    GotoMark {
+        doc_id: Option<i64>,
+        symbol: String,
+    },
     GotoLocation(PathBuf, usize, f32, f32),
     RunCommand(Command),
 }
@@ -327,6 +340,8 @@ struct SelectorItem {
 struct Selector {
     kind: SelectorKind,
     title: String,
+    /// `dm` opens the same list in confirmation mode: Enter deletes the mark.
+    delete_mode: bool,
     query: String,
     items: Vec<SelectorItem>,
     order: Vec<usize>,
@@ -423,6 +438,7 @@ enum UndoOp {
     /// One `h<label>` on a multi-page selection creates one DB row per page;
     /// keep them in a single history entry so `u` removes the whole highlight.
     HighlightsAdded(i64, Vec<Highlight>),
+    MarkDeleted(i64, Mark),
 }
 
 impl UndoOp {
@@ -431,7 +447,8 @@ impl UndoOp {
             Self::BookmarkAdded(id, _)
             | Self::BookmarkDeleted(id, _)
             | Self::HighlightDeleted(id, _)
-            | Self::HighlightsAdded(id, _) => *id,
+            | Self::HighlightsAdded(id, _)
+            | Self::MarkDeleted(id, _) => *id,
         }
     }
 }
@@ -1730,6 +1747,14 @@ impl FoliokeyApp {
                     text: String::new(),
                 });
             }
+            Command::ShowMarks => {
+                self.suppress_next_text = true;
+                self.open_marks_selector(false);
+            }
+            Command::DeleteMark => {
+                self.suppress_next_text = true;
+                self.open_marks_selector(true);
+            }
             Command::AddHighlight => {
                 self.suppress_next_text = true;
                 self.prompt = Some(Prompt {
@@ -1875,33 +1900,52 @@ impl FoliokeyApp {
     }
 
     fn goto_mark(&mut self, symbol: char) {
-        let Some(id) = self.doc_id else { return };
         let s = symbol.to_string();
-        if let Ok(Some(mark)) = self.db.find_mark(id, &s) {
-            let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
-            self.navigate_to(mark.page as usize, x, y);
-            self.status = format!("jumped to mark {s}");
-            return;
+        if let Some(id) = self.doc_id {
+            let exists = self.db.find_mark(id, &s).ok().flatten().is_some();
+            if exists && self.goto_mark_in(id, &s) {
+                return;
+            }
         }
         if symbol.is_ascii_uppercase() {
-            if let Ok(Some((other_id, mark))) = self.db.find_doc_with_mark(&s) {
-                if let Some(record) = self.db.document_by_id(other_id).ok().flatten() {
-                    let path = PathBuf::from(&record.path);
-                    if path.exists() {
-                        self.remember_current();
-                        if self.open_document(&path).is_ok() {
-                            self.set_zoom(mark.zoom);
-                            let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
-                            self.scroll_to(mark.page as usize, x, y);
-                            self.finish_navigation();
-                            self.status = format!("jumped to global mark {s}");
-                            return;
-                        }
-                    }
+            if let Ok(Some((other_id, _))) = self.db.find_doc_with_mark(&s) {
+                if self.goto_mark_in(other_id, &s) {
+                    return;
                 }
             }
         }
         self.status = format!("mark {s} not found");
+    }
+
+    /// Jump to a mark in its owning document. Returns false when the row or
+    /// its file is gone, so callers can try the next candidate.
+    fn goto_mark_in(&mut self, doc_id: i64, symbol: &str) -> bool {
+        let Ok(Some(mark)) = self.db.find_mark(doc_id, symbol) else {
+            return false;
+        };
+        let Some(record) = self.db.document_by_id(doc_id).ok().flatten() else {
+            return false;
+        };
+        let path = PathBuf::from(&record.path);
+        if !path.exists() {
+            self.status = format!("mark {symbol} points to a missing file");
+            return false;
+        }
+        self.remember_current();
+        if self.doc_path.as_deref() != Some(path.as_path()) && self.open_document(&path).is_err() {
+            self.status = format!("could not open document for mark {symbol}");
+            return false;
+        }
+        self.set_zoom(mark.zoom);
+        let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
+        self.scroll_to(mark.page as usize, x, y);
+        self.finish_navigation();
+        self.status = if self.doc_id == Some(doc_id) {
+            format!("jumped to mark {symbol}")
+        } else {
+            format!("jumped to global mark {symbol} · {}", record.title)
+        };
+        true
     }
 
     fn run_search(&mut self, query: &str) -> Result<()> {
@@ -2397,6 +2441,29 @@ impl FoliokeyApp {
         self.status = "highlight deleted from list · u to undo · dh again".to_string();
     }
 
+    /// Delete a mark from the document that actually owns it, not from the
+    /// currently open document.
+    fn delete_mark_in(&mut self, doc_id: i64, symbol: &str, query: String, selected: usize) {
+        let Some(mark) = self.db.find_mark(doc_id, symbol).ok().flatten() else {
+            self.status = format!("mark {symbol} not found");
+            return;
+        };
+        if let Err(e) = self.db.delete_mark(doc_id, symbol) {
+            self.status = format!("delete failed: {e}");
+            return;
+        }
+        let undo_mark = mark.clone();
+        self.record_undo_for(doc_id, |_| UndoOp::MarkDeleted(doc_id, undo_mark));
+        self.reload_annotations().ok();
+        self.open_marks_selector(true);
+        if let Some(sel) = &mut self.selector {
+            sel.query = query;
+            sel.selected = selected;
+        }
+        self.update_selector_filter();
+        self.status = format!("mark {symbol} deleted from its document");
+    }
+
     fn delete_nearest_bookmark(&mut self) {
         let (page, _, y) = self.current_position();
         let mut best: Option<(f64, i64)> = None;
@@ -2425,9 +2492,12 @@ impl FoliokeyApp {
     // ------------------------------------------------------ annotation history
 
     fn record_undo(&mut self, make: impl FnOnce(i64) -> UndoOp) {
-        let Some(doc_id) = self.doc_id else {
-            return;
-        };
+        if let Some(doc_id) = self.doc_id {
+            self.record_undo_for(doc_id, make);
+        }
+    }
+
+    fn record_undo_for(&mut self, doc_id: i64, make: impl FnOnce(i64) -> UndoOp) {
         self.undo_stack.push(make(doc_id));
         self.redo_stack.clear();
         if self.undo_stack.len() > 100 {
@@ -2461,6 +2531,13 @@ impl FoliokeyApp {
                     } else {
                         self.db.delete_highlight(h.id)?;
                     }
+                }
+            }
+            UndoOp::MarkDeleted(_, mark) => {
+                if original {
+                    self.db.delete_mark(doc_id, &mark.symbol)?;
+                } else {
+                    self.db.restore_mark(doc_id, mark)?;
                 }
             }
         }
@@ -2681,6 +2758,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2702,9 +2780,56 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
+    }
+
+    /// List every mark with its owning document. In delete mode Enter removes
+    /// the selected row instead of navigating to it.
+    fn open_marks_selector(&mut self, delete_mode: bool) {
+        let mut items = Vec::new();
+        if let Ok(rows) = self.db.all_marks() {
+            for (doc, mark) in rows {
+                let page = if self.doc_id == Some(doc.id) {
+                    self.page_label(mark.page as usize)
+                } else {
+                    // This document's /PageLabels are not loaded; show the
+                    // physical page number instead of mislabelling it.
+                    (mark.page + 1).to_string()
+                };
+                items.push(SelectorItem {
+                    label: format!("{} — {}", mark.symbol, doc.title),
+                    sub: format!("page {page} · {}", doc.path),
+                    action: SelectorAction::GotoMark {
+                        doc_id: Some(doc.id),
+                        symbol: mark.symbol.clone(),
+                    },
+                });
+            }
+        }
+        let empty = items.is_empty();
+        self.selector = Some(Selector {
+            kind: SelectorKind::Marks,
+            title: if delete_mode {
+                "Delete mark".to_string()
+            } else {
+                "Marks".to_string()
+            },
+            delete_mode,
+            query: String::new(),
+            items,
+            order: Vec::new(),
+            selected: 0,
+            haystacks: Vec::new(),
+        });
+        self.update_selector_filter();
+        if empty {
+            self.status = "no marks yet — m + symbol sets one".to_string();
+        } else if delete_mode {
+            self.status = "select a mark and press Enter to delete it".to_string();
+        }
     }
 
     fn open_highlights_selector(&mut self) {
@@ -2737,6 +2862,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2766,6 +2892,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2776,9 +2903,14 @@ impl FoliokeyApp {
         if let Ok(rows) = self.db.all_bookmarks() {
             for (doc, b) in rows {
                 let x = self.location_x_for(&doc);
+                let page = if self.doc_id == Some(doc.id) {
+                    self.page_label(b.page as usize)
+                } else {
+                    (b.page + 1).to_string()
+                };
                 items.push(SelectorItem {
                     label: format!("{} — {}", doc.title, b.desc),
-                    sub: format!("page {} · {}", self.page_label(b.page as usize), doc.path),
+                    sub: format!("page {page} · {}", doc.path),
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         b.page as usize,
@@ -2795,6 +2927,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2811,14 +2944,14 @@ impl FoliokeyApp {
                 };
                 let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
                 let x = self.location_x_for(&doc);
+                let page = if self.doc_id == Some(doc.id) {
+                    self.page_label(h.page as usize)
+                } else {
+                    (h.page + 1).to_string()
+                };
                 items.push(SelectorItem {
                     label: preview,
-                    sub: format!(
-                        "{} · page {} · type {}",
-                        doc.title,
-                        self.page_label(h.page as usize),
-                        h.kind
-                    ),
+                    sub: format!("{} · page {page} · type {}", doc.title, h.kind),
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         h.page as usize,
@@ -2835,6 +2968,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2867,6 +3001,7 @@ impl FoliokeyApp {
             items,
             order: Vec::new(),
             selected: 0,
+            delete_mode: false,
             haystacks: Vec::new(),
         });
         self.update_selector_filter();
@@ -2911,6 +3046,17 @@ impl FoliokeyApp {
             return;
         };
         let action = sel.items[idx].action.clone();
+        if sel.delete_mode {
+            let (query, selected) = (sel.query.clone(), sel.selected);
+            match action {
+                SelectorAction::GotoMark {
+                    doc_id: Some(doc_id),
+                    symbol,
+                } => self.delete_mark_in(doc_id, &symbol, query, selected),
+                _ => self.status = "only marks can be deleted from this list".to_string(),
+            }
+            return;
+        }
         match action {
             SelectorAction::OpenDoc(path) => {
                 if let Err(e) = self.open_document_with_history(&path) {
@@ -2931,6 +3077,11 @@ impl FoliokeyApp {
                     let y = self.display_point(h.page as usize, 0.0, top).1.max(0.0) - 40.0;
                     self.navigate_to_page(h.page as usize, y);
                     self.status = "highlight selected — dh to delete".to_string();
+                }
+            }
+            SelectorAction::GotoMark { doc_id, symbol } => {
+                if let Some(doc_id) = doc_id {
+                    self.goto_mark_in(doc_id, &symbol);
                 }
             }
             SelectorAction::GotoLocation(path, page, x, y) => {

@@ -292,6 +292,61 @@ impl Db {
             .map_err(Into::into)
     }
 
+    /// All marks with their owning document, used by the global `gm` list.
+    pub fn all_marks(&self) -> Result<Vec<(DocRecord, Mark)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
+                    m.symbol,m.page,m.x,m.y,m.zoom
+             FROM marks m JOIN documents d ON d.id=m.doc_id
+             ORDER BY m.symbol, d.last_access DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                DocRecord {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    checksum: r.get(2)?,
+                    title: r.get(3)?,
+                    page_count: r.get(4)?,
+                    zoom: r.get(5)?,
+                    offset_x: r.get(6)?,
+                    offset_y: r.get(7)?,
+                    page_layout: r.get(8)?,
+                    last_access: r.get(9)?,
+                },
+                Mark {
+                    symbol: r.get(10)?,
+                    page: r.get(11)?,
+                    x: r.get(12)?,
+                    y: r.get(13)?,
+                    zoom: r.get(14)?,
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_mark(&self, doc_id: i64, symbol: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM marks WHERE doc_id=?1 AND symbol=?2",
+            params![doc_id, symbol],
+        )?;
+        Ok(())
+    }
+
+    /// Re-insert a mark with its original values, used by undo.
+    pub fn restore_mark(&self, doc_id: i64, mark: &Mark) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO marks (doc_id,symbol,page,x,y,zoom) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![doc_id, mark.symbol, mark.page, mark.x, mark.y, mark.zoom],
+        )?;
+        Ok(())
+    }
+
     pub fn add_bookmark(&self, doc_id: i64, desc: &str, page: i32, x: f32, y: f32) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO bookmarks (doc_id,desc,page,x,y,created) VALUES (?1,?2,?3,?4,?5,?6)",
