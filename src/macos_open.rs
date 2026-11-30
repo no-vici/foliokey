@@ -90,6 +90,9 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use imp::install;
+
 #[cfg(not(target_os = "macos"))]
 pub fn install() -> std::sync::mpsc::Receiver<std::path::PathBuf> {
     let (_tx, rx) = std::sync::mpsc::channel();
