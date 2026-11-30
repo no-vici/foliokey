@@ -2,6 +2,7 @@ mod app;
 mod db;
 mod keymap;
 mod pdf;
+mod print;
 mod util;
 
 use std::path::PathBuf;
