@@ -134,6 +134,8 @@ pub enum Command {
     FitWidthNoMargins,
     ToggleFullscreen,
     ToggleDarkMode,
+    RotateCw,
+    RotateCcw,
     CyclePageLayout,
     SinglePage,
     DualPageEvenLeft,
@@ -201,6 +203,8 @@ impl Command {
             "fit_width_no_margins" => Self::FitWidthNoMargins,
             "toggle_fullscreen" => Self::ToggleFullscreen,
             "toggle_dark_mode" => Self::ToggleDarkMode,
+            "rotate_cw" => Self::RotateCw,
+            "rotate_ccw" => Self::RotateCcw,
             "cycle_page_layout" => Self::CyclePageLayout,
             "single_page" => Self::SinglePage,
             "dual_page_even_left" => Self::DualPageEvenLeft,
@@ -497,6 +501,16 @@ mod tests {
         assert_eq!(
             map.handle(stroke(Key::F8, false, false), 0),
             Some((Command::ToggleDarkMode, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::R, false, false), 0),
+            Some((Command::RotateCw, 1))
+        );
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::R, false, true), 0),
+            Some((Command::RotateCcw, 1))
         );
 
         assert_eq!(

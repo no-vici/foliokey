@@ -30,6 +30,82 @@ impl RectPoints {
     pub fn tuple(&self) -> (f32, f32, f32, f32) {
         (self.x0, self.y0, self.x1, self.y1)
     }
+
+    /// Map a box from the document's unrotated space into display space.
+    /// `(w, h)` are the *unrotated* page dimensions.
+    pub fn rotated(&self, w: f32, h: f32, rotation: u16) -> Self {
+        match normalize_rotation(rotation) {
+            90 => Self {
+                x0: h - self.y1,
+                y0: self.x0,
+                x1: h - self.y0,
+                y1: self.x1,
+            },
+            180 => Self {
+                x0: w - self.x1,
+                y0: h - self.y1,
+                x1: w - self.x0,
+                y1: h - self.y0,
+            },
+            270 => Self {
+                x0: self.y0,
+                y0: w - self.x1,
+                x1: self.y1,
+                y1: w - self.x0,
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// Map a box from display space back to the document's 0° space.
+    /// `(w, h)` are the *rotated* page dimensions.
+    #[cfg(test)]
+    pub fn unrotated(&self, w_rot: f32, h_rot: f32, rotation: u16) -> Self {
+        self.rotated(w_rot, h_rot, 360 - normalize_rotation(rotation))
+    }
+}
+
+pub fn normalize_rotation(degrees: u16) -> u16 {
+    match degrees % 360 {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        _ => 0,
+    }
+}
+
+/// Page dimensions after rotation; 90° and 270° swap width and height.
+pub fn rotated_size(w: f32, h: f32, rotation: u16) -> (f32, f32) {
+    match normalize_rotation(rotation) {
+        90 | 270 => (h, w),
+        _ => (w, h),
+    }
+}
+
+/// Map a point from 0° document space into display space.
+pub fn rotate_point(x: f32, y: f32, w: f32, h: f32, rotation: u16) -> (f32, f32) {
+    match normalize_rotation(rotation) {
+        90 => (h - y, x),
+        180 => (w - x, h - y),
+        270 => (y, w - x),
+        _ => (x, y),
+    }
+}
+
+/// Map a point from display space back into 0° document space.
+/// `(w, h)` are the *rotated* page dimensions.
+pub fn unrotate_point(x: f32, y: f32, w_rot: f32, h_rot: f32, rotation: u16) -> (f32, f32) {
+    rotate_point(x, y, w_rot, h_rot, 360 - normalize_rotation(rotation))
+}
+
+/// MuPDF matrix that renders an unrotated page at `rotation` and `scale`.
+pub fn rotation_matrix(w: f32, h: f32, rotation: u16, scale: f32) -> Matrix {
+    match normalize_rotation(rotation) {
+        90 => Matrix::new(0.0, scale, -scale, 0.0, h * scale, 0.0),
+        180 => Matrix::new(-scale, 0.0, 0.0, -scale, w * scale, h * scale),
+        270 => Matrix::new(0.0, -scale, scale, 0.0, 0.0, w * scale),
+        _ => Matrix::new_scale(scale, scale),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +184,13 @@ impl PdfDocument {
 
     pub fn page_size(&self, page: usize) -> (f32, f32) {
         self.page_sizes.get(page).copied().unwrap_or((612.0, 792.0))
+    }
+
+    /// Display size for a quarter-turn rotation. Annotation coordinates stay
+    /// in the 0° space returned by `page_size`.
+    pub fn page_size_rotated(&self, page: usize, rotation: u16) -> (f32, f32) {
+        let (w, h) = self.page_size(page);
+        rotated_size(w, h, rotation)
     }
 
     pub fn page_label(&self, page: usize) -> String {
@@ -200,14 +283,26 @@ impl PdfDocument {
         ))
     }
 
-    /// Render a page to tightly packed RGBA8 pixels.
+    /// Render a page to tightly packed RGBA8 pixels at 0°.
     pub fn render_rgba(&self, page: usize, zoom: f32) -> Result<(Vec<u8>, u32, u32)> {
-        let page = self
+        self.render_rgba_with_rotation(page, zoom, 0)
+    }
+
+    /// Render a page with a quarter-turn applied via the MuPDF page matrix, so
+    /// text stays sharp and every overlay can keep using 0° coordinates.
+    pub fn render_rgba_with_rotation(
+        &self,
+        page: usize,
+        zoom: f32,
+        rotation: u16,
+    ) -> Result<(Vec<u8>, u32, u32)> {
+        let mupdf_page = self
             .inner
             .load_page(page as i32)
             .with_context(|| format!("loading page {}", page + 1))?;
+        let (w, h) = self.page_size(page);
         let cs = Colorspace::device_rgb();
-        let pix = page.to_pixmap(&Matrix::new_scale(zoom, zoom), &cs, false, true)?;
+        let pix = mupdf_page.to_pixmap(&rotation_matrix(w, h, rotation, zoom), &cs, false, true)?;
         let w = pix.width() as usize;
         let h = pix.height() as usize;
         let stride = pix.stride().max(0) as usize;
@@ -488,5 +583,48 @@ mod tests {
         assert_eq!(doc.resolve_label("1"), Some(2));
         assert!(doc.links(0).is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn renders_rotated_page_with_swapped_dimensions() {
+        let mut raw = MuPdfDocument::new();
+        raw.new_page(Size::A4).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "foliokey-rotation-render-test-{}.pdf",
+            std::process::id()
+        ));
+        raw.save(path.to_str().unwrap()).unwrap();
+        let doc = PdfDocument::open(&path).unwrap();
+
+        let (rgba0, w0, h0) = doc.render_rgba(0, 0.5).unwrap();
+        let (rgba90, w90, h90) = doc.render_rgba_with_rotation(0, 0.5, 90).unwrap();
+        assert!(h0 > w0);
+        assert_eq!((w90, h90), (h0, w0));
+        assert_eq!(rgba90.len(), rgba0.len());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rotated_rect_round_trips_across_all_quarter_turns() {
+        let (w, h) = (600.0_f32, 800.0_f32);
+        let orig = RectPoints {
+            x0: 50.0,
+            y0: 100.0,
+            x1: 150.0,
+            y1: 140.0,
+        };
+        let r90 = orig.rotated(w, h, 90);
+        assert_eq!(r90.tuple(), (660.0, 50.0, 700.0, 150.0));
+        let r180 = orig.rotated(w, h, 180);
+        assert_eq!(r180.tuple(), (450.0, 660.0, 550.0, 700.0));
+        let r270 = orig.rotated(w, h, 270);
+        assert_eq!(r270.tuple(), (100.0, 450.0, 140.0, 550.0));
+
+        assert_eq!(r90.unrotated(h, w, 90).tuple(), orig.tuple());
+        assert_eq!(r180.unrotated(w, h, 180).tuple(), orig.tuple());
+        assert_eq!(r270.unrotated(h, w, 270).tuple(), orig.tuple());
+        assert_eq!(rotated_size(w, h, 90), (h, w));
+        assert_eq!(rotate_point(10.0, 20.0, w, h, 90), (h - 20.0, 10.0));
+        assert_eq!(unrotate_point(h - 20.0, 10.0, h, w, 90), (10.0, 20.0));
     }
 }

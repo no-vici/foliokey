@@ -236,6 +236,8 @@ pub fn ensure_keymap() -> Result<()> {
         "",
     );
     add("toggle_dark_mode    <f8>", "toggle_dark_mode", "<f8>", "");
+    add("rotate_cw           r", "rotate_cw", "r", "");
+    add("rotate_ccw          R", "rotate_ccw", "R", "");
     add(
         "cycle_page_layout   <S-v>",
         "cycle_page_layout",

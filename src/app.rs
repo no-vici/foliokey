@@ -15,7 +15,10 @@ use nucleo::{Config, Matcher};
 
 use crate::db::{Bookmark, Db, DocRecord, Highlight, Mark};
 use crate::keymap::{Command, Keymap, Stroke};
-use crate::pdf::{apply_dark_mode, PdfDocument, RectPoints, SearchHit, SelectableChar, Word};
+use crate::pdf::{
+    apply_dark_mode, normalize_rotation, rotate_point, unrotate_point, PdfDocument, RectPoints,
+    SearchHit, SelectableChar, Word,
+};
 use crate::print::PrintDialog;
 use crate::util::{
     checksum, ensure_keymap, ensure_prefs, keymap_path, load_dark_mode, prefs_path, save_dark_mode,
@@ -68,6 +71,16 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ),
     ("toggle_fullscreen", "<f11>", Command::ToggleFullscreen),
     ("toggle_dark_mode", "<f8>", Command::ToggleDarkMode),
+    (
+        "rotate_cw",
+        "r · rotate page 90° clockwise",
+        Command::RotateCw,
+    ),
+    (
+        "rotate_ccw",
+        "R · rotate page 90° counterclockwise",
+        Command::RotateCcw,
+    ),
     (
         "cycle_page_layout",
         "<S-v> · cycle single / odd-left / even-left",
@@ -190,6 +203,7 @@ enum RenderMsg {
         page: usize,
         /// Effective MuPDF scale: logical zoom multiplied by pixels per point.
         scale: f32,
+        rotation: u16,
         dark_mode: bool,
         ctx: egui::Context,
     },
@@ -200,6 +214,7 @@ struct RenderResult {
     key: u64,
     page: usize,
     scale: f32,
+    rotation: u16,
     dark_mode: bool,
     image: Result<ColorImage, String>,
 }
@@ -225,6 +240,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     key,
                     page,
                     scale,
+                    rotation,
                     dark_mode,
                     ctx,
                 } => {
@@ -233,12 +249,16 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     }
                     let image = match &worker_doc {
                         Some(doc) => {
+                            let (w0, h0) = doc.page_size(page);
                             let image_regions = if dark_mode {
                                 doc.image_regions(page)
+                                    .into_iter()
+                                    .map(|r| r.rotated(w0, h0, rotation))
+                                    .collect()
                             } else {
                                 Vec::new()
                             };
-                            doc.render_rgba(page, scale)
+                            doc.render_rgba_with_rotation(page, scale, rotation)
                                 .map(|(mut rgba, w, h)| {
                                     let w = w as usize;
                                     let h = h as usize;
@@ -263,6 +283,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                             key,
                             page,
                             scale,
+                            rotation,
                             dark_mode,
                             image,
                         })
@@ -429,6 +450,7 @@ struct HistoryEntry {
     x: f32,
     y: f32,
     zoom: f32,
+    rotation: u16,
 }
 
 pub struct FoliokeyApp {
@@ -452,6 +474,8 @@ pub struct FoliokeyApp {
     page_row_height: Vec<f32>,
     page_layout: PageLayout,
     total_doc_height: f32,
+    /// Quarter-turn applied only at display boundaries; annotations stay 0°.
+    rotation: u16,
 
     // Background MuPDF rendering.
     doc_gen: u64,
@@ -533,6 +557,7 @@ impl FoliokeyApp {
             page_row_height: Vec::new(),
             page_layout: PageLayout::Single,
             total_doc_height: 0.0,
+            rotation: 0,
             doc_gen: 0,
             render_tx,
             render_rx,
@@ -620,7 +645,9 @@ impl FoliokeyApp {
         self.page_group_width.reserve(doc.page_count);
         self.page_row_height.reserve(doc.page_count);
         let page_count = doc.page_count;
-        let sizes: Vec<(f32, f32)> = (0..page_count).map(|p| doc.page_size(p)).collect();
+        let sizes: Vec<(f32, f32)> = (0..page_count)
+            .map(|p| doc.page_size_rotated(p, self.rotation))
+            .collect();
         let mut top = 0.0;
 
         let push_page =
@@ -693,6 +720,33 @@ impl FoliokeyApp {
             Pos2::new(x, top - self.offset_y),
             Vec2::new(w, h),
         ))
+    }
+
+    /// Convert a 0° PDF point into the currently displayed page space.
+    fn display_point(&self, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let Some(doc) = &self.doc else {
+            return (x, y);
+        };
+        let (w, h) = doc.page_size(page);
+        rotate_point(x, y, w, h, self.rotation)
+    }
+
+    /// Convert a displayed point back into the 0° PDF space used by the DB.
+    fn document_point(&self, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let Some(doc) = &self.doc else {
+            return (x, y);
+        };
+        let (w, h) = doc.page_size_rotated(page, self.rotation);
+        unrotate_point(x, y, w, h, self.rotation)
+    }
+
+    /// Rotate a 0° annotation box into display space for overlays/hit-testing.
+    fn display_rect(&self, page: usize, r: &RectPoints) -> RectPoints {
+        let Some(doc) = &self.doc else {
+            return r.clone();
+        };
+        let (w, h) = doc.page_size(page);
+        r.rotated(w, h, self.rotation)
     }
 
     fn page_at_y(&self, y: f32) -> usize {
@@ -785,6 +839,7 @@ impl FoliokeyApp {
             x,
             y,
             zoom: self.zoom,
+            rotation: self.rotation,
         }
     }
 
@@ -794,6 +849,7 @@ impl FoliokeyApp {
             && (a.x - b.x).abs() < 1.0
             && (a.y - b.y).abs() < 1.0
             && (a.zoom - b.zoom).abs() < 0.01
+            && a.rotation == b.rotation
     }
 
     fn push_history(&mut self, entry: HistoryEntry) {
@@ -849,15 +905,16 @@ impl FoliokeyApp {
                 return;
             }
         }
-        let x = if x.is_nan() {
+        let (x, y) = if x.is_nan() {
             let (w, _) = self
                 .doc
                 .as_ref()
-                .map(|d| d.page_size(page))
+                .map(|d| d.page_size_rotated(page, self.rotation))
                 .unwrap_or((612.0, 792.0));
-            w / 2.0
+            (w / 2.0, self.display_point(page, 0.0, y).1)
         } else {
-            x
+            // Bookmarks, marks and link destinations are stored in 0° space.
+            self.display_point(page, x, y)
         };
         self.scroll_to(page, x, y);
         self.finish_navigation();
@@ -893,6 +950,7 @@ impl FoliokeyApp {
             }
         }
         self.zoom = entry.zoom;
+        self.rotation = entry.rotation;
         self.rebuild_layout();
         self.clear_render_cache();
         self.scroll_to(entry.page, entry.x, entry.y);
@@ -936,6 +994,26 @@ impl FoliokeyApp {
         self.clamp_scroll();
     }
 
+    /// Rotate the displayed page while keeping the same PDF point under the
+    /// top-centre of the viewport. The stored annotations stay at 0°.
+    fn rotate_by(&mut self, delta: i16) {
+        if self.doc.is_none() {
+            self.status = "no document open".to_string();
+            return;
+        }
+        let (page, x_disp, y_disp) = self.current_position();
+        let (x_doc, y_doc) = self.document_point(page, x_disp, y_disp);
+        self.remember_current();
+        let next = (self.rotation as i16 + delta).rem_euclid(360) as u16;
+        self.rotation = normalize_rotation(next);
+        self.rebuild_layout();
+        self.clear_render_cache();
+        let (x_disp, y_disp) = self.display_point(page, x_doc, y_doc);
+        self.scroll_to(page, x_disp, y_disp);
+        self.finish_navigation();
+        self.status = format!("rotated {}°", self.rotation);
+    }
+
     /// Switch page layout while keeping the same page and vertical position.
     /// The row is re-centred horizontally so the new arrangement is obvious;
     /// textures depend on render resolution, not on page arrangement.
@@ -974,6 +1052,9 @@ impl FoliokeyApp {
         self.doc_path = Some(path.to_path_buf());
         self.doc_mtime = Self::file_mtime(&path);
         self.last_reload_check = Instant::now();
+        // Rotation is a per-session view setting; a newly opened file starts
+        // upright. Reloads restore the previous angle explicitly.
+        self.rotation = 0;
         self.zoom = saved
             .as_ref()
             .map(|d| d.zoom as f32)
@@ -1040,12 +1121,15 @@ impl FoliokeyApp {
 
         let (page, x, y) = self.current_position();
         let zoom = self.zoom;
+        let rotation = self.rotation;
         if let Ok(sum) = checksum(&path) {
             let _ = self.db.refresh_checksum(&path, &sum);
         }
         match self.open_document(&path) {
             Ok(()) => {
                 self.doc_mtime = Some(mtime);
+                self.rotation = rotation;
+                self.rebuild_layout();
                 self.set_zoom(zoom);
                 self.scroll_to(page, x, y);
                 self.clamp_scroll();
@@ -1510,7 +1594,7 @@ impl FoliokeyApp {
             Command::FitWidth => {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
-                    let (w, _) = doc.page_size(page);
+                    let (w, _) = doc.page_size_rotated(page, self.rotation);
                     let group_w = self
                         .page_group_width
                         .get(page)
@@ -1524,9 +1608,21 @@ impl FoliokeyApp {
             Command::FitWidthNoMargins => {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
-                    if let Ok((x0, _, x1, _)) = doc.content_bounds(page) {
+                    if let Ok(bounds) = doc.content_bounds(page) {
+                        let bounds = RectPoints {
+                            x0: bounds.0,
+                            y0: bounds.1,
+                            x1: bounds.2,
+                            y1: bounds.3,
+                        }
+                        .rotated(
+                            doc.page_size(page).0,
+                            doc.page_size(page).1,
+                            self.rotation,
+                        );
+                        let (x0, x1) = (bounds.x0, bounds.x1);
                         let content_w = (x1 - x0).max(1.0);
-                        let (full_w, _) = doc.page_size(page);
+                        let (full_w, _) = doc.page_size_rotated(page, self.rotation);
                         let group_w = self
                             .page_group_width
                             .get(page)
@@ -1557,6 +1653,8 @@ impl FoliokeyApp {
                     "dark mode off".to_string()
                 };
             }
+            Command::RotateCw => self.rotate_by(90),
+            Command::RotateCcw => self.rotate_by(-90),
             Command::CyclePageLayout => {
                 let next = self.page_layout.next();
                 self.set_page_layout(next);
@@ -1590,7 +1688,8 @@ impl FoliokeyApp {
                     self.search.current = (self.search.current + len - (n % len)) % len;
                 }
                 let hit = self.search.hits[self.search.current].clone();
-                self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
+                let y = self.display_point(hit.page, 0.0, hit.rect.y0).1.max(0.0) - 40.0;
+                self.navigate_to_page(hit.page, y);
                 self.status = format!(
                     "search '{}' {}/{}",
                     self.search.query,
@@ -1721,7 +1820,8 @@ impl FoliokeyApp {
             }
             PromptKind::Bookmark => {
                 if let Some(id) = self.doc_id {
-                    let (page, x, y) = self.current_position();
+                    let (page, x_disp, y_disp) = self.current_position();
+                    let (x, y) = self.document_point(page, x_disp, y_disp);
                     let desc = if !text.is_empty() {
                         text
                     } else {
@@ -1749,7 +1849,8 @@ impl FoliokeyApp {
             PromptKind::SetMark => {
                 if let Some(symbol) = text.chars().next() {
                     if let Some(id) = self.doc_id {
-                        let (page, x, y) = self.current_position();
+                        let (page, x_disp, y_disp) = self.current_position();
+                        let (x, y) = self.document_point(page, x_disp, y_disp);
                         let s = symbol.to_string();
                         match self.db.set_mark(id, &s, page as i32, x, y, self.zoom) {
                             Ok(_) => {
@@ -1777,7 +1878,8 @@ impl FoliokeyApp {
         let Some(id) = self.doc_id else { return };
         let s = symbol.to_string();
         if let Ok(Some(mark)) = self.db.find_mark(id, &s) {
-            self.navigate_to(mark.page as usize, mark.x, mark.y);
+            let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
+            self.navigate_to(mark.page as usize, x, y);
             self.status = format!("jumped to mark {s}");
             return;
         }
@@ -1789,7 +1891,8 @@ impl FoliokeyApp {
                         self.remember_current();
                         if self.open_document(&path).is_ok() {
                             self.set_zoom(mark.zoom);
-                            self.scroll_to(mark.page as usize, mark.x, mark.y);
+                            let (x, y) = self.display_point(mark.page as usize, mark.x, mark.y);
+                            self.scroll_to(mark.page as usize, x, y);
                             self.finish_navigation();
                             self.status = format!("jumped to global mark {s}");
                             return;
@@ -1813,7 +1916,8 @@ impl FoliokeyApp {
             hits,
         };
         if let Some(hit) = self.search.hits.first().cloned() {
-            self.navigate_to_page(hit.page, hit.rect.y0.max(0.0) - 40.0);
+            let y = self.display_point(hit.page, 0.0, hit.rect.y0).1.max(0.0) - 40.0;
+            self.navigate_to_page(hit.page, y);
         }
         self.status = format!("{} result(s) for '{}'", self.search.hits.len(), query);
         Ok(())
@@ -1823,6 +1927,14 @@ impl FoliokeyApp {
 
     fn point_in_page(pos: Pos2, prect: Rect, zoom: f32) -> Pos2 {
         Pos2::new((pos.x - prect.min.x) / zoom, (pos.y - prect.min.y) / zoom)
+    }
+
+    /// Pointer position expressed in the PDF's unrotated point space. All text
+    /// extraction, link boxes and stored annotations use that space.
+    fn page_point(&self, pos: Pos2, prect: Rect, page: usize) -> Pos2 {
+        let p = Self::point_in_page(pos, prect, self.zoom);
+        let (x, y) = self.document_point(page, p.x, p.y);
+        Pos2::new(x, y)
     }
 
     /// Find the word under a point, with a small tolerance so clicking the
@@ -1933,9 +2045,13 @@ impl FoliokeyApp {
             .copied()
             .unwrap_or((rect.width(), rect.height()));
         let clamped = Pos2::new(point.x.clamp(0.0, w), point.y.clamp(0.0, h));
+        let (x, y) = self.document_point(page, clamped.x, clamped.y);
+        let clamped_doc = Pos2::new(x, y);
+        let (x, y) = self.document_point(page, point.x, point.y);
+        let point_doc = Pos2::new(x, y);
         let index = self
-            .char_index_at(page, clamped)
-            .or_else(|| self.char_index_at(page, point))?;
+            .char_index_at(page, clamped_doc)
+            .or_else(|| self.char_index_at(page, point_doc))?;
         Some((page, index))
     }
 
@@ -2286,7 +2402,8 @@ impl FoliokeyApp {
         let mut best: Option<(f64, i64)> = None;
         for b in &self.bookmarks {
             if b.page as usize == page {
-                let d = (b.y - y).abs() as f64;
+                let b_y = self.display_point(page, b.x, b.y).1;
+                let d = (b_y - y).abs() as f64;
                 if best.map(|(bd, _)| d < bd).unwrap_or(true) {
                     best = Some((d, b.id));
                 }
@@ -2628,7 +2745,8 @@ impl FoliokeyApp {
     fn open_toc_selector(&mut self) {
         let mut items = Vec::new();
         if let (Some(doc), Some(path)) = (&self.doc, &self.doc_path) {
-            let (_, x, _) = self.current_position();
+            let (current_page, x_disp, _) = self.current_position();
+            let (x, _) = self.document_point(current_page, x_disp, 0.0);
             for (title, page) in doc.outline() {
                 items.push(SelectorItem {
                     label: title,
@@ -2722,10 +2840,12 @@ impl FoliokeyApp {
         self.update_selector_filter();
     }
 
+    /// Horizontal position for cross-document selectors, in the target's 0°
+    /// space. `NaN` asks `navigate_to_location` to centre the page.
     fn location_x_for(&self, doc: &DocRecord) -> f32 {
         if self.doc_id == Some(doc.id) {
-            let (_, x, _) = self.current_position();
-            x
+            let (page, x, _) = self.current_position();
+            self.document_point(page, x, 0.0).0
         } else {
             f32::NAN
         }
@@ -2799,7 +2919,8 @@ impl FoliokeyApp {
             }
             SelectorAction::GotoBookmark(id) => {
                 if let Some(b) = self.bookmarks.iter().find(|b| b.id == id).cloned() {
-                    self.navigate_to(b.page as usize, b.x, b.y);
+                    let (x, y) = self.display_point(b.page as usize, b.x, b.y);
+                    self.navigate_to(b.page as usize, x, y);
                     self.status = format!("bookmark: {}", b.desc);
                 }
             }
@@ -2807,7 +2928,8 @@ impl FoliokeyApp {
                 if let Some(h) = self.highlights.iter().find(|h| h.id == id).cloned() {
                     self.selected_highlight = Some(id);
                     let top = h.rects.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
-                    self.navigate_to_page(h.page as usize, top.max(0.0) - 40.0);
+                    let y = self.display_point(h.page as usize, 0.0, top).1.max(0.0) - 40.0;
+                    self.navigate_to_page(h.page as usize, y);
                     self.status = "highlight selected — dh to delete".to_string();
                 }
             }
@@ -2827,6 +2949,7 @@ impl FoliokeyApp {
             }
             self.pending_renders.remove(&result.key);
             if result.dark_mode != self.dark_mode
+                || result.rotation != self.rotation
                 || (result.scale - self.page_render_scale(result.page, ctx)).abs() > f32::EPSILON
             {
                 continue;
@@ -2835,10 +2958,11 @@ impl FoliokeyApp {
                 Ok(image) => {
                     let handle = ctx.load_texture(
                         format!(
-                            "foliokey-page-{}-{}-{}",
+                            "foliokey-page-{}-{}-{}-{}",
                             result.gen,
                             result.page,
-                            result.scale.to_bits()
+                            result.rotation,
+                            result.scale.to_bits(),
                         ),
                         image,
                         TextureOptions::LINEAR,
@@ -2974,7 +3098,7 @@ impl FoliokeyApp {
         let (w, h) = self
             .doc
             .as_ref()
-            .map(|doc| doc.page_size(page))
+            .map(|doc| doc.page_size_rotated(page, self.rotation))
             .unwrap_or((612.0, 792.0));
         render_scale_for(self.zoom, ctx.pixels_per_point(), (w as f64) * (h as f64))
     }
@@ -2982,7 +3106,7 @@ impl FoliokeyApp {
     /// Queue a render for one page unless it is already cached or in flight.
     fn request_page_render(&mut self, page: usize, ctx: &egui::Context) {
         let scale = self.page_render_scale(page, ctx);
-        let key = texture_key(page, scale, self.dark_mode);
+        let key = texture_key(page, scale, self.rotation, self.dark_mode);
         if self.textures.contains_key(&key) || !self.pending_renders.insert(key) {
             return;
         }
@@ -2991,6 +3115,7 @@ impl FoliokeyApp {
             key,
             page,
             scale,
+            rotation: self.rotation,
             dark_mode: self.dark_mode,
             ctx: ctx.clone(),
         });
@@ -3165,7 +3290,7 @@ impl FoliokeyApp {
                 continue;
             };
             let scale = self.page_render_scale(page, ui.ctx());
-            let key = texture_key(page, scale, self.dark_mode);
+            let key = texture_key(page, scale, self.rotation, self.dark_mode);
             if let Some(tex) = self.textures.get(&key).cloned() {
                 ui.painter().image(
                     tex.id(),
@@ -3212,7 +3337,17 @@ impl FoliokeyApp {
             let base = color_for_kind(&h.kind);
             let fill = Color32::from_rgba_premultiplied(base.r(), base.g(), base.b(), 70);
             for (x0, y0, x1, y1) in &h.rects {
-                let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
+                let boxed = self.display_rect(
+                    page,
+                    &RectPoints {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                    },
+                );
+                let r =
+                    pdf_rect_to_screen(prect, boxed.x0, boxed.y0, boxed.x1, boxed.y1, self.zoom);
                 painter.rect_filled(r, 1.0, fill);
                 if self.selected_highlight == Some(h.id) {
                     painter.rect_stroke(r, 1.0, (1.5, Color32::WHITE), egui::StrokeKind::Outside);
@@ -3224,14 +3359,8 @@ impl FoliokeyApp {
             if hit.page != page {
                 continue;
             }
-            let r = pdf_rect_to_screen(
-                prect,
-                hit.rect.x0,
-                hit.rect.y0,
-                hit.rect.x1,
-                hit.rect.y1,
-                self.zoom,
-            );
+            let boxed = self.display_rect(page, &hit.rect);
+            let r = pdf_rect_to_screen(prect, boxed.x0, boxed.y0, boxed.x1, boxed.y1, self.zoom);
             let color = if i == self.search.current {
                 Color32::from_rgba_premultiplied(255, 140, 0, 130)
             } else {
@@ -3242,7 +3371,17 @@ impl FoliokeyApp {
 
         if let Some(rects) = self.selection_rects.get(&page) {
             for (x0, y0, x1, y1) in rects {
-                let r = pdf_rect_to_screen(prect, *x0, *y0, *x1, *y1, self.zoom);
+                let boxed = self.display_rect(
+                    page,
+                    &RectPoints {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                    },
+                );
+                let r =
+                    pdf_rect_to_screen(prect, boxed.x0, boxed.y0, boxed.x1, boxed.y1, self.zoom);
                 painter.rect_filled(r, 1.0, Color32::from_rgba_premultiplied(80, 160, 255, 80));
                 painter.rect_stroke(
                     r,
@@ -3257,7 +3396,8 @@ impl FoliokeyApp {
             if mark.page as usize != page {
                 continue;
             }
-            let pos = Pos2::new(prect.max.x - 10.0, prect.min.y + mark.y * self.zoom - 6.0);
+            let y = self.display_point(page, 0.0, mark.y).1;
+            let pos = Pos2::new(prect.max.x - 10.0, prect.min.y + y * self.zoom - 6.0);
             painter.circle_filled(pos, 9.0, Color32::from_rgba_premultiplied(0, 0, 0, 150));
             painter.text(
                 pos,
@@ -3272,7 +3412,8 @@ impl FoliokeyApp {
             if bm.page as usize != page {
                 continue;
             }
-            let pos = Pos2::new(prect.min.x + 10.0, prect.min.y + bm.y * self.zoom);
+            let y = self.display_point(page, 0.0, bm.y).1;
+            let pos = Pos2::new(prect.min.x + 10.0, prect.min.y + y * self.zoom);
             painter.rect_filled(
                 Rect::from_center_size(pos, Vec2::new(6.0, 18.0)),
                 1.0,
@@ -3298,7 +3439,7 @@ impl FoliokeyApp {
 
         if follow_link {
             if let Some(pos) = response.hover_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 let over_link = self.doc.as_ref().is_some_and(|doc| {
                     doc.links(page)
                         .iter()
@@ -3309,7 +3450,7 @@ impl FoliokeyApp {
                 }
             }
         } else if let Some(pos) = response.hover_pos() {
-            let point = Self::point_in_page(pos, prect, self.zoom);
+            let point = self.page_point(pos, prect, page);
             if self.char_index_at(page, point).is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
@@ -3317,7 +3458,7 @@ impl FoliokeyApp {
 
         if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 if let Some((first, last)) = self.line_char_range(page, point) {
                     self.select_chars(page, first, last);
                     return;
@@ -3326,7 +3467,7 @@ impl FoliokeyApp {
         }
         if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 if let Some(word) = self.word_at(page, point) {
                     if let Some((first, last)) = self.char_range_for_rect(page, &word.rect) {
                         self.select_chars(page, first, last);
@@ -3338,7 +3479,7 @@ impl FoliokeyApp {
 
         if response.drag_started() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let point = Self::point_in_page(pos, prect, self.zoom);
+                let point = self.page_point(pos, prect, page);
                 if let Some(index) = self.char_index_at(page, point) {
                     self.select_positions((page, index), (page, index));
                     // The head is tracked globally so it can cross pages and
@@ -3351,7 +3492,7 @@ impl FoliokeyApp {
             let Some(pos) = response.interact_pointer_pos() else {
                 return;
             };
-            let point = Self::point_in_page(pos, prect, self.zoom);
+            let point = self.page_point(pos, prect, page);
 
             if follow_link {
                 let link = self.doc.as_ref().and_then(|doc| {
@@ -3377,8 +3518,10 @@ impl FoliokeyApp {
                     let target = link.target_page.unwrap_or(0);
                     let y = link.target_y.unwrap_or(0.0).max(0.0);
                     if let Some(x) = link.target_x {
+                        let (x, y) = self.display_point(target, x, y);
                         self.navigate_to(target, x, y);
                     } else {
+                        let y = self.display_point(target, 0.0, y).1;
                         self.navigate_to_page(target, y);
                     }
                     self.status = format!(
@@ -3730,8 +3873,11 @@ fn render_scale_for(zoom: f32, ppd: f32, page_area: f64) -> f32 {
     requested.clamp(0.25, budget.max(0.25))
 }
 
-fn texture_key(page: usize, scale: f32, dark_mode: bool) -> u64 {
-    ((page as u64) << 33) | ((dark_mode as u64) << 32) | (scale.to_bits() as u64)
+fn texture_key(page: usize, scale: f32, rotation: u16, dark_mode: bool) -> u64 {
+    ((page as u64) << 48)
+        | ((rotation as u64) << 33)
+        | ((dark_mode as u64) << 32)
+        | (scale.to_bits() as u64)
 }
 
 fn pdf_rect_to_screen(prect: Rect, x0: f32, y0: f32, x1: f32, y1: f32, zoom: f32) -> Rect {
