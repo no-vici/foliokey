@@ -1,29 +1,24 @@
-# foliokey 0.1.0 — first release
+# foliokey 0.2.0
 
-First public release of **foliokey**, a keyboard-first PDF reader written in Rust with egui and MuPDF. It is a clean-room reimplementation of the Sioyek workflow: no SyncTeX, no scripting, no touch UI — just fast reading with muscle memory.
+A follow-up release for **foliokey**, a keyboard-first PDF reader written in Rust with egui and MuPDF. It keeps the Sioyek-style workflow while adding page rotation, global mark management, smart-case search and macOS Finder integration.
 
 ## Highlights
 
-- Continuous vertical scrolling with vim-like `j`/`k`, `<space>`, `<C-d>`/`<C-u>`, `gg`/`G` and count prefixes
-- `o`/`O` file opening, fuzzy recent documents, `/` search with `n`/`N`
-- Persistent local/global marks, bookmarks and typed text highlights
-- `y` copies selected text; selection can span pages, and `h<a-z>` highlights every touched page as one undoable group
-- `gh`/`gH` list highlights and `dh` deletes the selected one
-- Gentle dark mode preserves embedded images, including grayscale scans; right-edge progress bar shows bookmarks/highlights and supports drag-to-jump
-- Command palette (`:`), table of contents (`t`), jump history, dark mode and fullscreen
-- Background MuPDF rendering with cached page layout for large documents; pages are rasterized at physical device resolution so text stays crisp on HiDPI screens
-- MD5 document identity and auto-reload that preserves annotations after recompilation
-- Ctrl/Cmd+click follows internal PDF links and opens external web links in the default browser
+- Everything from 0.1.0: continuous vertical scrolling, vim-like `j`/`k`, `<space>`, `<C-d>`/`<C-u>`, `gg`/`G`, counts, fuzzy recent documents, persistent marks, bookmarks, typed highlights, text selection, undo/redo, command palette, TOC, dark mode and auto-reload
+- Rotate the displayed pages with `r` / `R`; bookmarks, marks and highlights stay in the PDF's original coordinates
+- Smart-case search: lower-case queries ignore case, while any capital letter makes the query case-sensitive; hyphenated line breaks are handled
+- `gm` lists marks from every document; `dm` deletes a mark from the document that actually owns it
+- On macOS, open PDFs from Finder with Enter or by setting Foliokey as the default app, in addition to drag-and-drop
 - Graphical print dialog with CUPS options: paper size, orientation, duplex, page set, collate, reverse, number-up, scaling and custom media
-- Bundled Folio + Keycap icon for the window, `.desktop` launcher and system menus
 - Sioyek-style tutorial PDF with Sioyek's own TikZ keycap macro for every shortcut
 
 ## Downloads
 
-- **Linux:** `foliokey-0.1.0-linux-x86_64.tar.gz` — contains the binary, default configs, README, tutorial PDF and icon.
-- **macOS universal:** `foliokey-0.1.0-macos-universal.dmg` — a single drag-to-Applications DMG with one `lipo`-merged binary for Intel and Apple Silicon. Use this on a Mac Pro 2019 or any Apple Silicon Mac.
+- **Arch Linux:** `foliokey-0.2.0-1-x86_64.pkg.tar.zst` — install with `sudo pacman -U foliokey-0.2.0-1-x86_64.pkg.tar.zst`.
+- **Linux:** `foliokey-0.2.0-linux-x86_64.tar.gz` — contains the binary, default configs, README, tutorial PDF and icon.
+- **macOS universal:** `foliokey-0.2.0-macos-universal.dmg` — a single drag-to-Applications DMG with one `lipo`-merged binary for Intel and Apple Silicon.
 
-For Manjaro/Arch there is also a source tarball + `PKGBUILD` in the repository; build with `./scripts/make-source-tarball.sh && makepkg -si`.
+For Manjaro/Arch you can also build from source with `./scripts/make-source-tarball.sh && makepkg -si`.
 
 ## Known limitations
 

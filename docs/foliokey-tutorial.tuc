@@ -205,7 +205,7 @@ utilitydata.structures.counters.collected={
   { 0, 0 },
  },
  ["itemgroup:itemize"]={
-  { 0, 0, 13, 4, 4, 3, 5, 3, 4, 7, 2 },
+  { 0, 0, 14, 4, 4, 4, 5, 4, 4, 7, 2 },
  },
  ["itemgroup:itemize:note"]={
   { 0, 0 },
@@ -304,7 +304,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=5,
-   ["realpage"]=2,
+   ["realpage"]=3,
    ["section"]=4,
   },
   ["titledata"]={
@@ -518,7 +518,7 @@ if not utilitydata.structures.itemgroups then utilitydata.structures.itemgroups 
 utilitydata.structures.itemgroups.collected={
  ["itemize"]={
   {
-   { 13, 0 },
+   { 14, 0 },
   },
   {
    { 4, 0 },
@@ -527,13 +527,13 @@ utilitydata.structures.itemgroups.collected={
    { 4, 0 },
   },
   {
-   { 3, 0 },
+   { 4, 0 },
   },
   {
    { 5, 0 },
   },
   {
-   { 3, 0 },
+   { 4, 0 },
   },
   {
    { 4, 0 },
