@@ -438,6 +438,8 @@ pub struct FoliokeyApp {
     doc_id: Option<i64>,
     doc_path: Option<PathBuf>,
     doc_mtime: Option<SystemTime>,
+    /// Paths sent by macOS `application:openFiles:` (Finder double-click).
+    external_open_rx: Receiver<PathBuf>,
     last_reload_check: Instant,
 
     // Cached geometry: rebuilt only on open/zoom, not every frame.
@@ -509,7 +511,7 @@ pub struct FoliokeyApp {
 }
 
 impl FoliokeyApp {
-    pub fn new(initial_file: Option<PathBuf>) -> Result<Self> {
+    pub fn new(initial_file: Option<PathBuf>, external_open_rx: Receiver<PathBuf>) -> Result<Self> {
         ensure_keymap()?;
         ensure_prefs()?;
         let dark_mode = load_dark_mode();
@@ -522,6 +524,7 @@ impl FoliokeyApp {
             doc_id: None,
             doc_path: None,
             doc_mtime: None,
+            external_open_rx,
             last_reload_check: Instant::now(),
             page_tops: Vec::new(),
             page_scaled_sizes: Vec::new(),
@@ -2860,6 +2863,15 @@ impl FoliokeyApp {
         self.poll_rendered_pages(&ctx);
         self.reload_document_if_changed();
         self.handle_events(&ctx);
+        while let Ok(path) = self.external_open_rx.try_recv() {
+            // Finder may also hand us the same path via argv; avoid reopening.
+            if self.doc_path.as_deref() == Some(path.as_path()) {
+                continue;
+            }
+            if let Err(e) = self.open_document_with_history(&path) {
+                self.status = format!("open failed: {e}");
+            }
+        }
         let dropped_pdf = ctx.input(|input| {
             input.raw.dropped_files.iter().find_map(|file| {
                 let path = file.path();

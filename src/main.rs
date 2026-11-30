@@ -1,6 +1,7 @@
 mod app;
 mod db;
 mod keymap;
+mod macos_open;
 mod pdf;
 mod print;
 mod util;
@@ -29,7 +30,10 @@ fn main() -> Result<()> {
     eframe::run_native(
         "foliokey",
         options,
-        Box::new(move |_cc| Ok(Box::new(FoliokeyApp::new(initial_file)?))),
+        Box::new(move |_cc| {
+            let external_open_rx = macos_open::install();
+            Ok(Box::new(FoliokeyApp::new(initial_file, external_open_rx)?))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
