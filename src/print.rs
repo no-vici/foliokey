@@ -363,8 +363,11 @@ impl PrintDialog {
         let mut print_clicked = false;
         let mut cancel_clicked = false;
 
+        // `anchor` would pin the window to the centre and make it immovable.
+        // Use a centred initial position instead so macOS users can drag it.
         egui::Window::new("Print")
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_size(Vec2::new(560.0, 640.0))
             .resizable(true)
             .open(&mut open)

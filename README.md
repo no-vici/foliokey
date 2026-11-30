@@ -56,7 +56,8 @@ A keyboard-first PDF reader that remembers where you were.
 | `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
 | `m` + letter | Set mark |
 | `` ` `` + letter | Jump to mark (uppercase = global) |
-| `b` / `gb` / `gB` / `db` | Add / list here / list all / delete bookmark |
+| `b` / `gb` / `gB` / `db` | Add / list here / list all / delete closest bookmark (or selected row in `gb`/`gB`) |
+| `gb` then `db` | Delete the selected bookmark directly from the list |
 | drag / double-click / triple-click / Shift+click | Select text / word / line / extend (across pages) |
 | drag right-edge progress bar | Jump to a document position |
 | Ctrl/Cmd+click | Follow an internal PDF link |

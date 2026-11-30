@@ -385,6 +385,10 @@ struct SelectorItem {
     label: String,
     sub: String,
     action: SelectorAction,
+    /// Owning document and bookmark id, when this row represents a bookmark.
+    /// `db` inside a selector deletes this exact row instead of guessing the
+    /// nearest bookmark on the current page.
+    bookmark: Option<(i64, i64)>,
 }
 
 struct Selector {
@@ -1490,19 +1494,29 @@ impl FoliokeyApp {
         }
 
         if self.selector.is_some() {
-            // In the highlights list, `dh` deletes the row under the cursor
-            // instead of being swallowed as filter text.
-            if self
-                .selector
-                .as_ref()
-                .is_some_and(|s| s.kind == SelectorKind::Highlights)
-            {
-                if self.selector_delete_pending && key == Key::H {
-                    self.delete_selected_selector_highlight();
+            // `dh` / `db` delete the row under the cursor in their respective
+            // selector lists instead of being swallowed as filter text.
+            let delete_key = match self.selector.as_ref().map(|s| s.kind) {
+                Some(SelectorKind::Highlights) => Some(Key::H),
+                Some(SelectorKind::Bookmarks) => Some(Key::B),
+                _ => None,
+            };
+            if let Some(delete_key) = delete_key {
+                if self.selector_delete_pending && key == delete_key {
+                    // Swallow the `h`/`b` character so it does not become part
+                    // of the selector filter when the row is deleted.
+                    self.suppress_next_text = true;
+                    if delete_key == Key::H {
+                        self.delete_selected_selector_highlight();
+                    } else {
+                        self.delete_selected_selector_bookmark();
+                    }
                     return;
                 }
                 if key == Key::D {
                     self.selector_delete_pending = true;
+                    // Same for the leading `d` of `dh`/`db`.
+                    self.suppress_next_text = true;
                     return;
                 }
                 self.selector_delete_pending = false;
@@ -2526,6 +2540,57 @@ impl FoliokeyApp {
         self.status = "highlight deleted from list · u to undo · dh again".to_string();
     }
 
+    /// Delete the bookmark row highlighted in the `gb`/`gB` selector. The
+    /// owning document is carried by the row, so a global list deletes the
+    /// bookmark from its own document rather than the currently open one.
+    fn delete_selected_selector_bookmark(&mut self) {
+        self.selector_delete_pending = false;
+        let (doc_id, id, query, selected, title) = {
+            let Some(selector) = &self.selector else {
+                return;
+            };
+            let Some(&index) = selector.order.get(selector.selected) else {
+                return;
+            };
+            let Some((doc_id, id)) = selector.items[index].bookmark else {
+                self.status = "selected row is not a bookmark".to_string();
+                return;
+            };
+            (
+                doc_id,
+                id,
+                selector.query.clone(),
+                selector.selected,
+                selector.title.clone(),
+            )
+        };
+        let Some(bookmark) = self.db.bookmark_by_id(id).ok().flatten() else {
+            self.status = "bookmark not found".to_string();
+            return;
+        };
+        if let Err(e) = self.db.delete_bookmark(id) {
+            self.status = format!("delete failed: {e}");
+            return;
+        }
+        let undo_doc = doc_id;
+        let undo_bookmark = bookmark;
+        self.record_undo_for(doc_id, |_| UndoOp::BookmarkDeleted(undo_doc, undo_bookmark));
+        if self.doc_id == Some(doc_id) {
+            self.reload_annotations().ok();
+        }
+        if title == "All bookmarks" {
+            self.open_all_bookmarks_selector();
+        } else {
+            self.open_bookmarks_selector();
+        }
+        if let Some(selector) = &mut self.selector {
+            selector.query = query;
+            selector.selected = selected;
+        }
+        self.update_selector_filter();
+        self.status = "bookmark deleted from list · u to undo · db again".to_string();
+    }
+
     /// Delete a mark from the document that actually owns it, not from the
     /// currently open document.
     fn delete_mark_in(&mut self, doc_id: i64, symbol: &str, query: String, selected: usize) {
@@ -2833,6 +2898,7 @@ impl FoliokeyApp {
                     label: rec.title,
                     sub: rec.path.clone(),
                     action: SelectorAction::OpenDoc(PathBuf::from(&rec.path)),
+                    bookmark: None,
                 });
             }
         }
@@ -2856,6 +2922,7 @@ impl FoliokeyApp {
                 label: b.desc.clone(),
                 sub: format!("page {}", self.page_label(b.page as usize)),
                 action: SelectorAction::GotoBookmark(b.id),
+                bookmark: Some((self.doc_id.unwrap_or_default(), b.id)),
             })
             .collect()
     }
@@ -2893,6 +2960,7 @@ impl FoliokeyApp {
                         doc_id: Some(doc.id),
                         symbol: mark.symbol.clone(),
                     },
+                    bookmark: None,
                 });
             }
         }
@@ -2947,6 +3015,7 @@ impl FoliokeyApp {
                         h.kind
                     ),
                     action: SelectorAction::GotoHighlight(h.id),
+                    bookmark: None,
                 }
             })
             .collect()
@@ -2978,6 +3047,7 @@ impl FoliokeyApp {
                     label: title,
                     sub: format!("page {}", self.page_label(page)),
                     action: SelectorAction::GotoLocation(path.clone(), page, x, 0.0),
+                    bookmark: None,
                 });
             }
         }
@@ -3022,6 +3092,7 @@ impl FoliokeyApp {
                         x,
                         b.y,
                     ),
+                    bookmark: Some((doc.id, b.id)),
                 });
             }
         }
@@ -3063,6 +3134,7 @@ impl FoliokeyApp {
                         x,
                         top.max(0.0) - 40.0,
                     ),
+                    bookmark: None,
                 });
             }
         }
@@ -3097,6 +3169,7 @@ impl FoliokeyApp {
                 label: (*name).to_string(),
                 sub: (*hint).to_string(),
                 action: SelectorAction::RunCommand(*cmd),
+                bookmark: None,
             })
             .collect();
         self.selector = Some(Selector {
@@ -4115,6 +4188,10 @@ impl FoliokeyApp {
         let selected = sel.selected;
         let hint = if sel.kind == SelectorKind::Highlights {
             "Enter: jump · dh: delete selected"
+        } else if sel.kind == SelectorKind::Bookmarks {
+            "Enter: jump · db: delete selected"
+        } else if sel.delete_mode {
+            "Enter: delete selected · Esc: close"
         } else {
             "Enter: select · Esc: close"
         };
@@ -4126,7 +4203,8 @@ impl FoliokeyApp {
         let mut open = true;
         let mut clicked_row = None;
         egui::Window::new(title)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_size(Vec2::new(560.0, 420.0))
             .resizable(false)
             .open(&mut open)
@@ -4175,7 +4253,8 @@ impl FoliokeyApp {
         }
         let mut open = true;
         egui::Window::new("foliokey help")
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_size(Vec2::new(480.0, 420.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -4198,7 +4277,7 @@ impl FoliokeyApp {
                     "<C-p>         print dialog",
                     "m / `         set / jump to mark (uppercase = global)",
                     "b / gb / gB   bookmark / list here / list all",
-                    "db            delete closest bookmark",
+                    "db            delete closest bookmark, or selected row in gb/gB",
                     "h<a-z>        label the selected text as a highlight",
                     "gh / gH / dh  list here / list all / delete",
                     "y             copy selected text",
