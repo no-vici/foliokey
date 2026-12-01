@@ -109,11 +109,19 @@ The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on b
 
 ### With the PKGBUILD
 
-From a checkout of this repository:
+One command (do **not** run `makepkg` in the repo root; `scripts/arch-install` uses a clean `mktemp -d`):
+
+```bash
+scripts/arch-install        # run as your user, NOT sudo; pacman asks for sudo at -i
+```
+
+Equivalent manual steps:
 
 ```bash
 ./scripts/make-source-tarball.sh
-makepkg -si
+pkgdir="$(mktemp -d)"
+cp PKGBUILD foliokey-*.tar.gz "$pkgdir"/
+( cd "$pkgdir" && makepkg -C -si --nocheck )
 ```
 
 The helper creates `foliokey-<version>.tar.gz` beside the `PKGBUILD`; `PKGBUILD` builds it with `cargo build --release --locked` and installs the binary to `/usr/bin/foliokey`, the default keymap to `/usr/share/foliokey/keys.config`, a `.desktop` launcher to `/usr/share/applications/`, the SVG icon to `hicolor/scalable/apps`, and this README to `/usr/share/doc/foliokey/README.md`.

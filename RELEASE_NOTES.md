@@ -34,7 +34,7 @@ A follow-up release for **foliokey**, a keyboard-first PDF reader written in Rus
 - **Linux:** `foliokey-0.2.0-linux-x86_64.tar.gz` — contains the binary, default configs, README, tutorial PDF and icon.
 - **macOS universal:** `foliokey-0.2.0-macos-universal.dmg` — a single drag-to-Applications DMG with one `lipo`-merged binary for Intel and Apple Silicon.
 
-For Manjaro/Arch you can also build from source with `./scripts/make-source-tarball.sh && makepkg -si`.
+For Manjaro/Arch you can also build from source with `scripts/arch-install` (one command, builds in a clean `mktemp -d`, `makepkg -C -si --nocheck`).
 
 ## Known limitations
 

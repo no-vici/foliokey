@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Build the Arch/Manjaro package from a clean temporary directory and install it.
+#
+# Why a temporary directory?
+#   makepkg removes $srcdir, which is <repo>/src when makepkg runs in repo root.
+#   Running it inside this source tree would delete src/*.rs and break building.
+#
+# Usage on Manjaro/Arch (NOT with sudo; makepkg must not run as root):
+#   scripts/arch-install
+#   scripts/arch-install -C -si --nocheck   # extra args appended after defaults
+#
+# makepkg's -i step invokes pacman; you will be asked for sudo for that step.
+set -euo pipefail
+
+if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+  echo "error: do not run arch-install as root; makepkg refuses to run as root" >&2
+  echo "       run it as your normal user; pacman uses sudo for installation" >&2
+  exit 1
+fi
+
+if ! command -v makepkg >/dev/null 2>&1; then
+  echo "error: makepkg not found (this is for Manjaro/Arch)" >&2
+  exit 1
+fi
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+# Build source tarball (does not modify source tree).
+"$root/scripts/make-source-tarball.sh" >/dev/null
+
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+if [[ -z "$version" ]]; then
+  echo "could not read version from Cargo.toml" >&2
+  exit 1
+fi
+
+tarball="foliokey-$version.tar.gz"
+if [[ ! -f "$tarball" ]]; then
+  echo "source tarball not found: $tarball" >&2
+  exit 1
+fi
+
+# Separate empty build dir; $srcdir = $build/src, not <repo>/src.
+build="$(mktemp -d)"
+trap 'rm -rf "$build"' EXIT
+
+cp PKGBUILD "$tarball" "$build"/
+cd "$build"
+
+# -C -si --nocheck; "$@" allows extra makepkg flags.
+makepkg -C -si --nocheck "$@"
