@@ -3,13 +3,13 @@
   location=middle,
   width=middle,
   height=middle,
-  topspace=1.5cm,
-  bottomspace=2.2cm,
-  footer=0.6cm,
-  footerdistance=1.1cm
+  topspace=0.95cm,
+  bottomspace=1.5cm,
+  header=0.6cm,
+  headerdistance=1.0cm
 ]
 
-\setupbodyfont[pagella-with-euler, 11pt]
+\setupbodyfont[pagella, 11pt]
 \setuphead[section][style=\bfa]
 \setuphead[title][align=middle]
 \setupitemize[each][indentnext=no]
@@ -46,7 +46,7 @@
    \keystroke{#1} % enclose page numer with a keystroke
 }
 % Put page number in the footer, middle aligned. 
-\setuppagenumbering[state=start, location={footer,middle}, command=\pagenum]
+\setuppagenumbering[state=start, location={header,middle}, command=\pagenum]
 
 
 \startluacode
@@ -254,7 +254,7 @@ intentionally used for vim-like scrolling instead of moving a visual mark.
   \NC \keystroke{u} / \keycombo{Ctrl+z} \NC Undo annotation change \NC\AR
   \NC \keycombo{Ctrl+r} / \keycombo{Ctrl+y} \NC Redo annotation change \NC\AR
   \NC \keystroke{+}, \keystroke{=}, \keystroke{-} \NC Zoom in / out \NC\AR
-  \NC \keystroke{F8} / \keystroke{F9} / \keystroke{F10} / \keystroke{F11} / \keystroke{F12} / \keystroke{F5} \NC Dark mode / fit / fit no margins / fullscreen / fit page / presentation \NC\AR
+  \NC \keystroke{F8} / \keystroke{F9} / \keystroke{F10} / \keystroke{F11} / \keystroke{F12} / \keystroke{F5} \NC \setupbodyfont[9pt]{Dark mode / fit / fit no margins / fullscreen / fit page / presentation} \NC\AR
   \NC \keystroke{Ctrl+s} / \keystroke{i} \NC Save a copy of this PDF / Document info (path, size, MD5) \NC\AR
   \NC \keystroke{:} \NC Command palette \NC\AR
   \NC \keystroke{?} \NC Help \NC\AR
