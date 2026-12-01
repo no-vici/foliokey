@@ -432,9 +432,26 @@ impl PdfDocument {
         if needle.trim().is_empty() {
             return Ok(hits);
         }
+        // Smart-case: MuPDF's `page.search` already matches case-insensitively
+        // (FZ_SEARCH_IGNORE_CASE). Only extract per-glyph text — needed to
+        // re-filter `search_text_matches` — when the query has uppercase.
+        let case_sensitive = is_case_sensitive_query(needle);
         for p in 0..self.page_count {
             let page = self.inner.load_page(p as i32)?;
             let quads = page.search(needle, max_hits_per_page)?;
+            if quads.is_empty() {
+                continue;
+            }
+            if !case_sensitive {
+                for q in quads.iter() {
+                    hits.push(SearchHit {
+                        page: p,
+                        rect: RectPoints::from_quad(q),
+                        text: String::new(),
+                    });
+                }
+                continue;
+            }
             let chars = self.chars(p);
             for q in quads.iter() {
                 let rect = RectPoints::from_quad(q);
@@ -611,6 +628,17 @@ pub fn apply_dark_mode(
     zoom: f32,
     image_regions: &[RectPoints],
 ) {
+    // Flat fast path for ordinary text pages (no embedded images). No per-pixel
+    // coordinate math, no region scan; just remap every RGBA pixel in place.
+    let remap_all = |rgba: &mut [u8]| {
+        for px in rgba.chunks_exact_mut(4) {
+            let (r, g, b) = dark_pixel(px[0], px[1], px[2]);
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+        }
+    };
+
     let regions: Vec<(usize, usize, usize, usize)> = image_regions
         .iter()
         .filter_map(|r| {
@@ -622,12 +650,29 @@ pub fn apply_dark_mode(
         })
         .collect();
 
+    if regions.is_empty() {
+        remap_all(rgba);
+        return;
+    }
+
     for y in 0..h {
+        // Only consider regions intersecting this row; don't scan `regions`
+        // for every pixel. Rows with no images use the flat path.
+        let row_regions: Vec<(usize, usize)> = regions
+            .iter()
+            .filter(|&&(_, y0, _, y1)| y >= y0 && y < y1)
+            .map(|&(x0, _, x1, _)| (x0, x1))
+            .collect();
+        if row_regions.is_empty() {
+            let start = (y * w) * 4;
+            let end = (start + w * 4).min(rgba.len());
+            if start < end {
+                remap_all(&mut rgba[start..end]);
+            }
+            continue;
+        }
         for x in 0..w {
-            if regions
-                .iter()
-                .any(|(x0, y0, x1, y1)| x >= *x0 && x < *x1 && y >= *y0 && y < *y1)
-            {
+            if row_regions.iter().any(|&(x0, x1)| x >= x0 && x < x1) {
                 continue;
             }
             let i = (y * w + x) * 4;

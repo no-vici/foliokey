@@ -256,7 +256,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: foliokey 0.2.0
+          name: foliokey ${{ env.RELEASE_TAG }}
           body_path: RELEASE_NOTES.md
           files: dist/*
         env:

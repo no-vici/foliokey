@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -259,6 +261,9 @@ enum RenderMsg {
         scale: f32,
         rotation: u16,
         dark_mode: bool,
+        /// View revision at send time. Stale requests after zoom/rotation/
+        /// dark-mode changes are dropped in O(0ms) before rendering.
+        rev: u64,
         ctx: egui::Context,
     },
 }
@@ -276,9 +281,11 @@ struct RenderResult {
 
 /// MuPDF rendering happens on a dedicated thread so zooming and scrolling
 /// stay responsive on very large pages.
-fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
+fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>, Arc<AtomicU64>) {
     let (req_tx, req_rx) = mpsc::channel::<RenderMsg>();
     let (res_tx, res_rx) = mpsc::channel::<RenderResult>();
+    let view_rev = Arc::new(AtomicU64::new(0));
+    let worker_rev = view_rev.clone();
 
     thread::spawn(move || {
         let mut worker_doc: Option<PdfDocument> = None;
@@ -305,9 +312,13 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     scale,
                     rotation,
                     dark_mode,
+                    rev,
                     ctx,
                 } => {
-                    if gen != current_gen {
+                    // Drop stale requests in O(0ms) before touching MuPDF:
+                    // a quick scroll/zoom/rotate may have queued dozens of
+                    // pages that are no longer relevant.
+                    if gen != current_gen || rev != worker_rev.load(Ordering::Relaxed) {
                         continue;
                     }
                     let image = match &worker_doc {
@@ -360,7 +371,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
         }
     });
 
-    (req_tx, res_rx)
+    (req_tx, res_rx, view_rev)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,6 +605,7 @@ pub struct FoliokeyApp {
     doc_gen: u64,
     render_tx: Sender<RenderMsg>,
     render_rx: Receiver<RenderResult>,
+    view_rev: Arc<AtomicU64>,
     pending_renders: HashSet<u64>,
     textures: HashMap<u64, TextureHandle>,
     texture_order: Vec<u64>,
@@ -668,7 +680,7 @@ impl FoliokeyApp {
         ensure_prefs()?;
         let dark_mode = load_dark_mode();
         let db = Db::open()?;
-        let (render_tx, render_rx) = spawn_render_worker();
+        let (render_tx, render_rx, view_rev) = spawn_render_worker();
         let mut app = Self {
             keymap: Keymap::load(&keymap_path()),
             db,
@@ -691,6 +703,7 @@ impl FoliokeyApp {
             doc_gen: 0,
             render_tx,
             render_rx,
+            view_rev,
             pending_renders: HashSet::new(),
             textures: HashMap::new(),
             texture_order: Vec::new(),
@@ -1131,6 +1144,9 @@ impl FoliokeyApp {
         self.thumbnail_textures.clear();
         self.thumbnail_order.clear();
         self.pending_thumbnails.clear();
+        // Invalidate anything already queued in render_tx: the render worker
+        // drops messages whose `rev` no longer matches.
+        self.view_rev.fetch_add(1, Ordering::Relaxed);
     }
 
     fn set_zoom(&mut self, zoom: f32) {
@@ -3810,6 +3826,7 @@ impl FoliokeyApp {
             scale,
             rotation: self.rotation,
             dark_mode: self.dark_mode,
+            rev: self.view_rev.load(Ordering::Relaxed),
             ctx: ctx.clone(),
         });
     }
@@ -3844,6 +3861,7 @@ impl FoliokeyApp {
             scale,
             rotation: self.rotation,
             dark_mode: self.dark_mode,
+            rev: self.view_rev.load(Ordering::Relaxed),
             ctx: ctx.clone(),
         });
     }
