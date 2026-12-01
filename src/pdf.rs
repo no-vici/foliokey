@@ -655,14 +655,18 @@ pub fn apply_dark_mode(
         return;
     }
 
+    // Reuse one buffer across rows; no per-row malloc/free on image-heavy pages.
+    let mut row_regions: Vec<(usize, usize)> = Vec::with_capacity(regions.len());
     for y in 0..h {
         // Only consider regions intersecting this row; don't scan `regions`
         // for every pixel. Rows with no images use the flat path.
-        let row_regions: Vec<(usize, usize)> = regions
-            .iter()
-            .filter(|&&(_, y0, _, y1)| y >= y0 && y < y1)
-            .map(|&(x0, _, x1, _)| (x0, x1))
-            .collect();
+        row_regions.clear();
+        row_regions.extend(
+            regions
+                .iter()
+                .filter(|&&(_, y0, _, y1)| y >= y0 && y < y1)
+                .map(|&(x0, _, x1, _)| (x0, x1)),
+        );
         if row_regions.is_empty() {
             let start = (y * w) * 4;
             let end = (start + w * 4).min(rgba.len());

@@ -75,7 +75,7 @@
   \blank[small]
 
   \it{A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
-  Version 0.2.0}
+  Version 0.3.0}
 \stopalignment
 
 \blank[big]
@@ -102,13 +102,13 @@ are seeded to \type{~/.config/foliokey/} on first run.
 \section{Basics}
 
 \startitemize
-  \item Press \keystroke{o} to open a PDF, or \keystroke{O} for previously opened documents.
+  \item Press \keystroke{o} to open a PDF, or \keystroke{O} for previously opened documents. Recent hides files that moved away, shows last-opened time and page, and \keystroke{dd} removes a row (not the PDF).
   \item Use the arrow keys to pan. \keystroke{j} and \keystroke{k} scroll in small steps; hold them for continuous scrolling.
   \item On a trackpad, swipe down to advance through the document; a physical mouse wheel keeps the usual direction.
   \item The thin bar at the right edge shows progress and brightens while you scroll. Drag it to jump anywhere in the document; orange ticks mark bookmarks and blue ticks mark highlights.
   \item \keystroke{Space} and \keycombo{Shift+Space} move one screen down and up; \keycombo{Ctrl+d} and \keycombo{Ctrl+u} move half a screen. \keystroke{PageDown} and \keystroke{PageUp} move to the next and previous page. \keycombo{Ctrl+PageDown} and \keycombo{Ctrl+PageUp} do the same.
   \item Press \keystroke{-} to zoom out and \keystroke{+} or \keycombo{Shift+=} to zoom in. Plain \keystroke{=} and \keycombo{Ctrl+wheel} also work.
-  \item \keystroke{F11} toggles fullscreen. \keystroke{F8} toggles a gentle dark mode: paper becomes charcoal and text becomes warm light gray, while embedded images keep their original pixels.
+  \item \keystroke{F11} toggles fullscreen. \keystroke{F12} fits the whole page (or facing-page row); \keystroke{F5} enters slide-show presentation (fullscreen, one page at a time, \keystroke{Space}/\keystroke{→} next, \keystroke{F5}/\keystroke{Esc} exit). \keystroke{F8} toggles a gentle dark mode: paper becomes charcoal and text becomes warm light gray, while embedded images keep their original pixels.
   \item \keystroke{F9} fits the page to the window width including white margins; \keystroke{F10} fits while ignoring those margins.
   \item \keystroke{r} and \keystroke{R} rotate the page view 90 degrees clockwise and counterclockwise. Your marks, bookmarks and highlights remain in the PDF's original coordinates and follow the content when the page is turned.
   \item Enter \keystroke{gg} to go to the first page. For a specific page, prefix \keystroke{gg} with a count such as \type{31}: \keystroke{31gg} jumps to page 31. \keystroke{Home} opens a page prompt that also accepts PDF page labels, for example \type{iv}. The status bar shows the label followed by the physical page number when they differ.
@@ -191,7 +191,7 @@ still be run from the palette.
   \item Drag across text to select characters; the highlight follows the glyphs instead of drawing a rough rectangle. Keep dragging near the top or bottom edge to scroll and extend the selection onto later pages. Press \keystroke{y} to copy the selection to the clipboard.
   \item Double-click selects one word; triple-click selects the whole line. \keycombo{Shift+click} extends the current selection, including across page boundaries.
   \item Press \keystroke{h} followed by a lower-case letter to label the selection as a highlight. The letter is the highlight type; different types use different colors. A selection spanning pages creates one highlight row per page, but a single \keystroke{u} undoes the whole group. \keystroke{h} then \keystroke{Enter} still opens the old prompt.
-  \item \keystroke{gh} lists highlights in the current document; \keystroke{gH} lists highlights across all documents.
+  \item \keystroke{gh} lists highlights in the current document; \keystroke{gH} lists highlights across all documents. \keystroke{e} on a selected highlight edits its short note (exported in JSON/Markdown); inside \keystroke{gh}/\keystroke{gH} press \keystroke{e}, and \keystroke{u} inside the list undoes the last change.
   \item Select a highlight in the list or click it on the page, then press \keystroke{dh} to delete it.
   \item Press \keystroke{u} or \keycombo{Ctrl+z} to undo the last bookmark or\\
     highlight change. \keycombo{Ctrl+r} or \keycombo{Ctrl+y} redoes it; undo
@@ -254,7 +254,8 @@ intentionally used for vim-like scrolling instead of moving a visual mark.
   \NC \keystroke{u} / \keycombo{Ctrl+z} \NC Undo annotation change \NC\AR
   \NC \keycombo{Ctrl+r} / \keycombo{Ctrl+y} \NC Redo annotation change \NC\AR
   \NC \keystroke{+}, \keystroke{=}, \keystroke{-} \NC Zoom in / out \NC\AR
-  \NC \keystroke{F8} / \keystroke{F9} / \keystroke{F10} / \keystroke{F11} \NC Dark mode / fit / fit no margins / fullscreen \NC\AR
+  \NC \keystroke{F8} / \keystroke{F9} / \keystroke{F10} / \keystroke{F11} / \keystroke{F12} / \keystroke{F5} \NC Dark mode / fit / fit no margins / fullscreen / fit page / presentation \NC\AR
+  \NC \keystroke{Ctrl+s} / \keystroke{i} \NC Save a copy of this PDF / Document info (path, size, MD5) \NC\AR
   \NC \keystroke{:} \NC Command palette \NC\AR
   \NC \keystroke{?} \NC Help \NC\AR
   \NC \keystroke{q} / \keycombo{Ctrl+q} \NC Quit \NC\AR

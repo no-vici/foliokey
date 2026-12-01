@@ -446,6 +446,8 @@ struct SelectorItem {
     bookmark: Option<(i64, i64)>,
     /// Document path, when this row represents a Recent entry; `dd` removes it.
     recent_path: Option<PathBuf>,
+    /// Highlight id, when this row represents a highlight (`gh`/`gH`); `e` edits note.
+    highlight_id: Option<i64>,
 }
 
 struct Selector {
@@ -1795,6 +1797,16 @@ impl FoliokeyApp {
                 self.selector_delete_pending = false;
             }
             if self.selector.as_ref().map(|s| s.kind) == Some(SelectorKind::Highlights)
+                && key == Key::U
+                && self.keymap.pending().is_empty()
+            {
+                // `u` in `gh`/`gH` undoes the last annotation change; the list
+                // is rebuilt in `undo()`. Not shadowed inside selector filter.
+                self.suppress_next_text = true;
+                self.undo();
+                return;
+            }
+            if self.selector.as_ref().map(|s| s.kind) == Some(SelectorKind::Highlights)
                 && key == Key::E
             {
                 // `e` in `gh` edits the note on the highlighted row.
@@ -1862,12 +1874,8 @@ impl FoliokeyApp {
             }
         }
 
-        // `e` edits a highlight note, but must not shadow `ve` (dual-page).
-        if key == Key::E && self.keymap.pending().is_empty() && self.selected_highlight.is_some() {
-            self.execute(Command::EditHighlightNote, 1, open_dialog, quit);
-            self.suppress_next_text = true;
-            return;
-        }
+        // `e` is handled by the keymap (`edit_highlight_note e`); the trie
+        // already disambiguates `e` from `ve`. No hardcoded `Key::E` here.
 
         match key {
             Key::Escape => {
@@ -2888,10 +2896,7 @@ impl FoliokeyApp {
                 return None;
             }
             let idx = *sel.order.get(sel.selected)?;
-            match sel.items.get(idx)?.action {
-                SelectorAction::GotoHighlight(id) => Some(id),
-                _ => None,
-            }
+            sel.items.get(idx)?.highlight_id
         });
         let Some(id) = id else {
             self.status = "select a highlight first".to_string();
@@ -3148,6 +3153,7 @@ impl FoliokeyApp {
             Ok(()) => {
                 self.reload_annotations().ok();
                 self.selected_highlight = None;
+                self.rebuild_open_highlight_selector();
                 self.redo_stack.push(op);
                 self.status = "undo · <C-r> to redo".to_string();
             }
@@ -3171,6 +3177,7 @@ impl FoliokeyApp {
         match self.apply_annotation_op(&op, true) {
             Ok(()) => {
                 self.reload_annotations().ok();
+                self.rebuild_open_highlight_selector();
                 self.undo_stack.push(op);
                 self.status = "redo".to_string();
             }
@@ -3179,6 +3186,27 @@ impl FoliokeyApp {
                 self.status = format!("redo failed: {e}");
             }
         }
+    }
+
+    /// If `gh`/`gH` is open, rebuild its rows from current annotations.
+    fn rebuild_open_highlight_selector(&mut self) {
+        let Some((title, query, selected, kind)) = self.selector.as_ref().and_then(|sel| {
+            (sel.kind == SelectorKind::Highlights)
+                .then(|| (sel.title.clone(), sel.query.clone(), sel.selected, sel.kind))
+        }) else {
+            return;
+        };
+        let _ = kind;
+        if title == "All highlights" {
+            self.open_all_highlights_selector();
+        } else {
+            self.open_highlights_selector_with(query.clone(), selected);
+        }
+        if let Some(sel) = &mut self.selector {
+            sel.query = query;
+            sel.selected = selected;
+        }
+        self.update_selector_filter();
     }
 
     // -------------------------------------------------------------- export
@@ -3379,6 +3407,7 @@ impl FoliokeyApp {
                     action: SelectorAction::OpenDoc(PathBuf::from(&rec.path)),
                     bookmark: None,
                     recent_path: Some(PathBuf::from(&rec.path)),
+                    highlight_id: None,
                 });
             }
         }
@@ -3404,6 +3433,7 @@ impl FoliokeyApp {
                 action: SelectorAction::GotoBookmark(b.id),
                 bookmark: Some((self.doc_id.unwrap_or_default(), b.id)),
                 recent_path: None,
+                highlight_id: None,
             })
             .collect()
     }
@@ -3443,6 +3473,7 @@ impl FoliokeyApp {
                     },
                     bookmark: None,
                     recent_path: None,
+                    highlight_id: None,
                 });
             }
         }
@@ -3509,6 +3540,7 @@ impl FoliokeyApp {
                     action: SelectorAction::GotoHighlight(h.id),
                     bookmark: None,
                     recent_path: None,
+                    highlight_id: Some(h.id),
                 }
             })
             .collect()
@@ -3542,6 +3574,7 @@ impl FoliokeyApp {
                     action: SelectorAction::GotoLocation(path.clone(), page, x, 0.0),
                     bookmark: None,
                     recent_path: None,
+                    highlight_id: None,
                 });
             }
         }
@@ -3588,6 +3621,7 @@ impl FoliokeyApp {
                     ),
                     bookmark: Some((doc.id, b.id)),
                     recent_path: None,
+                    highlight_id: None,
                 });
             }
         }
@@ -3622,7 +3656,14 @@ impl FoliokeyApp {
                 };
                 items.push(SelectorItem {
                     label: preview,
-                    sub: format!("{} · page {page} · type {}", doc.title, h.kind),
+                    sub: if h.note.is_empty() {
+                        format!("{} · page {page} · type {}", doc.title, h.kind)
+                    } else {
+                        format!(
+                            "{} · page {page} · type {} · note: {}",
+                            doc.title, h.kind, h.note
+                        )
+                    },
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         h.page as usize,
@@ -3631,6 +3672,7 @@ impl FoliokeyApp {
                     ),
                     bookmark: None,
                     recent_path: None,
+                    highlight_id: Some(h.id),
                 });
             }
         }
@@ -3667,6 +3709,7 @@ impl FoliokeyApp {
                 action: SelectorAction::RunCommand(*cmd),
                 bookmark: None,
                 recent_path: None,
+                highlight_id: None,
             })
             .collect();
         self.selector = Some(Selector {
