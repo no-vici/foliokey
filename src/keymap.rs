@@ -170,6 +170,8 @@ pub enum Command {
     ShowHighlights,
     ShowAllHighlights,
     DeleteHighlight,
+    /// `e` · attach/edit a short note on the selected highlight.
+    EditHighlightNote,
     Yank,
     Undo,
     Redo,
@@ -244,6 +246,7 @@ impl Command {
             "show_highlights" => Self::ShowHighlights,
             "show_all_highlights" => Self::ShowAllHighlights,
             "delete_highlight" => Self::DeleteHighlight,
+            "edit_highlight_note" => Self::EditHighlightNote,
             "yank" => Self::Yank,
             "undo" => Self::Undo,
             "redo" => Self::Redo,

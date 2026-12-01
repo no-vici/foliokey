@@ -53,7 +53,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `<C-b>` | Toggle left side pane (dropdown: thumbnails / annotations / bookmarks / marks / TOC) |
 | `<S-v>` / `vs` / `ve` / `vo` | Cycle layout / single / even-left / odd-left dual page |
-| `o` / `O` | Open file / recent documents (encrypted PDFs prompt for a password) |
+| `o` / `O` | Open file / recent documents (encrypted PDFs prompt for a password; `O` hides dead files, shows last-open + page, `dd` removes a row from Recent) |
 | `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
 | `<C-s>` | Save a copy of the open PDF to another folder |
 | `i` | Document info: path, page count, page size, PDF metadata, MD5 |
@@ -67,6 +67,8 @@ A keyboard-first PDF reader that remembers where you were.
 | `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
 | `gh` then `dh` | Delete the highlighted row directly from the list |
+| `e` / `gh` then `e` | Edit note on selected highlight (saved + exported; also `edit_highlight_note`) |
+| `/` then `Esc` | Live result count + keyword marks while typing; `Esc` clears search marks when no prompt is open |
 | `y` | Copy selected text to clipboard |
 | `u` / `<C-z>` | Undo last annotation change |
 | `<C-r>` / `<C-y>` | Redo annotation change |

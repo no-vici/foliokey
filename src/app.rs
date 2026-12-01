@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use eframe::Frame;
@@ -182,6 +182,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "dh · delete selected",
         Command::DeleteHighlight,
     ),
+    (
+        "edit_highlight_note",
+        "e · edit note on selected highlight",
+        Command::EditHighlightNote,
+    ),
     ("yank", "y · copy selected text", Command::Yank),
     (
         "undo",
@@ -222,6 +227,8 @@ enum PromptKind {
     Highlight,
     /// User/master password for an encrypted PDF. Text is masked on screen.
     Password,
+    /// Editing the short note attached to a highlight (`e`).
+    HighlightNote,
 }
 
 struct Prompt {
@@ -437,6 +444,8 @@ struct SelectorItem {
     /// `db` inside a selector deletes this exact row instead of guessing the
     /// nearest bookmark on the current page.
     bookmark: Option<(i64, i64)>,
+    /// Document path, when this row represents a Recent entry; `dd` removes it.
+    recent_path: Option<PathBuf>,
 }
 
 struct Selector {
@@ -1546,12 +1555,14 @@ impl FoliokeyApp {
 
     fn persist(&mut self) {
         if let (Some(id), Some(_)) = (self.doc_id, &self.doc) {
+            let (page, _, _) = self.current_position();
             if let Err(e) = self.db.save_position(
                 id,
                 self.zoom as f64,
                 self.offset_x as f64,
                 self.offset_y as f64,
                 self.page_layout.storage_name(),
+                page as i32,
             ) {
                 log::warn!("could not save position: {e:#}");
             }
@@ -1654,16 +1665,26 @@ impl FoliokeyApp {
             self.suppress_next_text = false;
             return;
         }
-        if let Some(prompt) = &mut self.prompt {
-            if matches!(
-                prompt.kind,
-                PromptKind::SetMark | PromptKind::GotoMark | PromptKind::Highlight
-            ) {
-                if let Some(ch) = text.chars().next() {
-                    prompt.text.push(ch);
+        if self.prompt.is_some() {
+            let mut kind = PromptKind::Search;
+            let mut query = String::new();
+            if let Some(prompt) = &mut self.prompt {
+                kind = prompt.kind;
+                if matches!(
+                    prompt.kind,
+                    PromptKind::SetMark | PromptKind::GotoMark | PromptKind::Highlight
+                ) {
+                    if let Some(ch) = text.chars().next() {
+                        prompt.text.push(ch);
+                    }
+                } else {
+                    prompt.text.push_str(text);
                 }
-            } else {
-                prompt.text.push_str(text);
+                query = prompt.text.clone();
+            }
+            // Live search: update marks + count on the status bar as you type.
+            if kind == PromptKind::Search {
+                self.update_search_live(&query);
             }
             return;
         }
@@ -1722,8 +1743,15 @@ impl FoliokeyApp {
             match key {
                 Key::Escape => self.prompt = None,
                 Key::Backspace => {
+                    let mut query = None;
                     if let Some(p) = &mut self.prompt {
                         p.text.pop();
+                        if p.kind == PromptKind::Search {
+                            query = Some(p.text.clone());
+                        }
+                    }
+                    if let Some(query) = query {
+                        self.update_search_live(&query);
                     }
                 }
                 Key::Enter => self.submit_prompt(),
@@ -1742,27 +1770,37 @@ impl FoliokeyApp {
             let delete_key = match self.selector.as_ref().map(|s| s.kind) {
                 Some(SelectorKind::Highlights) => Some(Key::H),
                 Some(SelectorKind::Bookmarks) => Some(Key::B),
+                Some(SelectorKind::Recent) => Some(Key::D),
                 _ => None,
             };
             if let Some(delete_key) = delete_key {
                 if self.selector_delete_pending && key == delete_key {
-                    // Swallow the `h`/`b` character so it does not become part
-                    // of the selector filter when the row is deleted.
+                    // Swallow the `h`/`b`/`d` character so it does not become
+                    // part of the selector filter when the row is deleted.
                     self.suppress_next_text = true;
-                    if delete_key == Key::H {
-                        self.delete_selected_selector_highlight();
-                    } else {
-                        self.delete_selected_selector_bookmark();
+                    match delete_key {
+                        Key::H => self.delete_selected_selector_highlight(),
+                        Key::B => self.delete_selected_selector_bookmark(),
+                        Key::D => self.delete_selected_selector_recent(),
+                        _ => {}
                     }
                     return;
                 }
                 if key == Key::D {
                     self.selector_delete_pending = true;
-                    // Same for the leading `d` of `dh`/`db`.
+                    // Same for the leading `d` of `dh`/`db`/`dd`.
                     self.suppress_next_text = true;
                     return;
                 }
                 self.selector_delete_pending = false;
+            }
+            if self.selector.as_ref().map(|s| s.kind) == Some(SelectorKind::Highlights)
+                && key == Key::E
+            {
+                // `e` in `gh` edits the note on the highlighted row.
+                self.edit_highlight_note();
+                self.suppress_next_text = true;
+                return;
             }
             match key {
                 Key::Escape => {
@@ -1824,12 +1862,21 @@ impl FoliokeyApp {
             }
         }
 
+        // `e` edits a highlight note, but must not shadow `ve` (dual-page).
+        if key == Key::E && self.keymap.pending().is_empty() && self.selected_highlight.is_some() {
+            self.execute(Command::EditHighlightNote, 1, open_dialog, quit);
+            self.suppress_next_text = true;
+            return;
+        }
+
         match key {
             Key::Escape => {
                 self.keymap.reset();
                 self.count = 0;
                 self.clear_selection();
                 self.clear_held();
+                // `Esc` with no open prompt clears search marks.
+                self.search = SearchState::default();
             }
             _ => {
                 if let Some((cmd, n)) = self
@@ -2133,6 +2180,7 @@ impl FoliokeyApp {
                 self.open_all_highlights_selector();
             }
             Command::DeleteHighlight => self.delete_selected_highlight(),
+            Command::EditHighlightNote => self.edit_highlight_note(),
             Command::Yank => {
                 let text = self.selection_text.trim();
                 if text.is_empty() {
@@ -2256,6 +2304,21 @@ impl FoliokeyApp {
                 let kind = text.chars().next().unwrap_or('a').to_ascii_lowercase();
                 self.add_highlight(kind);
             }
+            PromptKind::HighlightNote => {
+                if let Some(id) = self.selected_highlight {
+                    match self.db.set_highlight_note(id, &text) {
+                        Ok(()) => {
+                            self.reload_annotations().ok();
+                            self.status = if text.is_empty() {
+                                "note cleared".to_string()
+                            } else {
+                                format!("note saved: {text}")
+                            };
+                        }
+                        Err(e) => self.status = format!("note failed: {e}"),
+                    }
+                }
+            }
             PromptKind::Password => {
                 let Some(path) = self.pending_password_path.take() else {
                     return;
@@ -2333,6 +2396,26 @@ impl FoliokeyApp {
             format!("jumped to global mark {symbol} · {}", record.title)
         };
         true
+    }
+
+    /// Update `search.hits` + status while typing `/`, without navigating.
+    fn update_search_live(&mut self, query: &str) {
+        if query.trim().is_empty() {
+            self.search = SearchState::default();
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let mut hits = doc.search(query, 256).unwrap_or_default();
+        if is_case_sensitive_query(query) {
+            hits.retain(|hit| search_text_matches(&hit.text, query));
+        }
+        let count = hits.len();
+        self.search = SearchState {
+            query: query.to_string(),
+            current: 0,
+            hits,
+        };
+        self.status = format!("{count} result(s) for '{query}'");
     }
 
     fn run_search(&mut self, query: &str) -> Result<()> {
@@ -2796,6 +2879,40 @@ impl FoliokeyApp {
         self.status = "highlight deleted · u to undo".to_string();
     }
 
+    /// Open a prompt to edit the note attached to the selected highlight. `e`
+    /// works on a selected highlight and on the row under the cursor in `gh`.
+    fn edit_highlight_note(&mut self) {
+        let id = self.selected_highlight.or_else(|| {
+            let sel = self.selector.as_ref()?;
+            if sel.kind != SelectorKind::Highlights {
+                return None;
+            }
+            let idx = *sel.order.get(sel.selected)?;
+            match sel.items.get(idx)?.action {
+                SelectorAction::GotoHighlight(id) => Some(id),
+                _ => None,
+            }
+        });
+        let Some(id) = id else {
+            self.status = "select a highlight first".to_string();
+            return;
+        };
+        self.selected_highlight = Some(id);
+        let note = self
+            .db
+            .highlight_by_id(id)
+            .ok()
+            .flatten()
+            .map(|h| h.note)
+            .unwrap_or_default();
+        self.suppress_next_text = true;
+        self.prompt = Some(Prompt {
+            kind: PromptKind::HighlightNote,
+            label: "note:",
+            text: note,
+        });
+    }
+
     /// Delete the highlight currently highlighted in the `gh` selector.
     fn delete_selected_selector_highlight(&mut self) {
         self.selector_delete_pending = false;
@@ -2880,6 +2997,34 @@ impl FoliokeyApp {
         }
         self.update_selector_filter();
         self.status = "bookmark deleted from list · u to undo · db again".to_string();
+    }
+
+    /// Remove the document under the cursor in `O` from Recent. The PDF on
+    /// disk is left untouched; cascade clears its marks/bookmarks/highlights.
+    fn delete_selected_selector_recent(&mut self) {
+        self.selector_delete_pending = false;
+        let (query, selected, path) = {
+            let Some(sel) = &self.selector else { return };
+            let Some(&index) = sel.order.get(sel.selected) else {
+                return;
+            };
+            let Some(path) = sel.items.get(index).and_then(|it| it.recent_path.clone()) else {
+                return;
+            };
+            (sel.query.clone(), sel.selected, path)
+        };
+        let path_s = path.to_string_lossy().to_string();
+        if let Err(e) = self.db.forget_document_path(&path_s) {
+            self.status = format!("remove failed: {e}");
+            return;
+        }
+        self.open_recent_selector();
+        if let Some(sel) = &mut self.selector {
+            sel.query = query;
+            sel.selected = selected;
+        }
+        self.update_selector_filter();
+        self.status = "removed from recent".to_string();
     }
 
     /// Delete a mark from the document that actually owns it, not from the
@@ -3077,6 +3222,7 @@ impl FoliokeyApp {
                             "page_label": label(h.page),
                             "text": h.text,
                             "rects": h.rects,
+                            "note": h.note,
                         })
                     })
                     .collect();
@@ -3118,13 +3264,17 @@ impl FoliokeyApp {
                 }
                 out.push_str(&format!("\n## Highlights ({})\n", self.highlights.len()));
                 for h in &self.highlights {
-                    out.push_str(&format!(
+                    let mut entry = format!(
                         "\n### p. {} ({}) · type {}\n\n> {}\n",
                         h.page + 1,
                         label(h.page),
                         h.kind,
                         h.text.replace('\n', "\n> ")
-                    ));
+                    );
+                    if !h.note.is_empty() {
+                        entry.push_str(&format!("\n**Note:** {}\n", h.note));
+                    }
+                    out.push_str(&entry);
                 }
                 out.push_str(&format!("\n## Marks ({})\n\n", self.marks.len()));
                 for m in &self.marks {
@@ -3210,11 +3360,25 @@ impl FoliokeyApp {
         let mut items = Vec::new();
         if let Ok(recent) = self.db.recent(200) {
             for rec in recent {
+                // Never show files that have been deleted or moved.
+                if !Path::new(&rec.path).exists() {
+                    continue;
+                }
+                let page_count = rec.page_count.max(0);
+                let page = (rec.page + 1).clamp(1, page_count.max(1));
+                let sub = format!(
+                    "{} · p. {}/{} · {}",
+                    Self::time_ago(rec.last_access),
+                    page,
+                    page_count.max(1),
+                    rec.path
+                );
                 items.push(SelectorItem {
                     label: rec.title,
-                    sub: rec.path.clone(),
+                    sub,
                     action: SelectorAction::OpenDoc(PathBuf::from(&rec.path)),
                     bookmark: None,
+                    recent_path: Some(PathBuf::from(&rec.path)),
                 });
             }
         }
@@ -3239,6 +3403,7 @@ impl FoliokeyApp {
                 sub: format!("page {}", self.page_label(b.page as usize)),
                 action: SelectorAction::GotoBookmark(b.id),
                 bookmark: Some((self.doc_id.unwrap_or_default(), b.id)),
+                recent_path: None,
             })
             .collect()
     }
@@ -3277,6 +3442,7 @@ impl FoliokeyApp {
                         symbol: mark.symbol.clone(),
                     },
                     bookmark: None,
+                    recent_path: None,
                 });
             }
         }
@@ -3323,15 +3489,26 @@ impl FoliokeyApp {
                 } else {
                     h.text.clone()
                 };
-                SelectorItem {
-                    label: preview,
-                    sub: format!(
+                let sub = if h.note.is_empty() {
+                    format!(
                         "page {} · type {}",
                         self.page_label(h.page as usize),
                         h.kind
-                    ),
+                    )
+                } else {
+                    format!(
+                        "page {} · type {} · note: {}",
+                        self.page_label(h.page as usize),
+                        h.kind,
+                        h.note
+                    )
+                };
+                SelectorItem {
+                    label: preview,
+                    sub,
                     action: SelectorAction::GotoHighlight(h.id),
                     bookmark: None,
+                    recent_path: None,
                 }
             })
             .collect()
@@ -3364,6 +3541,7 @@ impl FoliokeyApp {
                     sub: format!("page {}", self.page_label(page)),
                     action: SelectorAction::GotoLocation(path.clone(), page, x, 0.0),
                     bookmark: None,
+                    recent_path: None,
                 });
             }
         }
@@ -3409,6 +3587,7 @@ impl FoliokeyApp {
                         b.y,
                     ),
                     bookmark: Some((doc.id, b.id)),
+                    recent_path: None,
                 });
             }
         }
@@ -3451,6 +3630,7 @@ impl FoliokeyApp {
                         top.max(0.0) - 40.0,
                     ),
                     bookmark: None,
+                    recent_path: None,
                 });
             }
         }
@@ -3486,6 +3666,7 @@ impl FoliokeyApp {
                 sub: (*hint).to_string(),
                 action: SelectorAction::RunCommand(*cmd),
                 bookmark: None,
+                recent_path: None,
             })
             .collect();
         self.selector = Some(Selector {
@@ -3996,6 +4177,25 @@ impl FoliokeyApp {
                     }
                 }
             });
+    }
+
+    fn time_ago(unix_secs: i64) -> String {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let d = (now - unix_secs).max(0);
+        if d < 5 {
+            "just now".to_string()
+        } else if d < 60 {
+            format!("{d}s ago")
+        } else if d < 3600 {
+            format!("{}m ago", d / 60)
+        } else if d < 86400 {
+            format!("{}h ago", d / 3600)
+        } else {
+            format!("{}d ago", d / 86400)
+        }
     }
 
     // ---------------------------------------------------------------- scrollbar
@@ -4529,9 +4729,11 @@ impl FoliokeyApp {
         let order = sel.order.clone();
         let selected = sel.selected;
         let hint = if sel.kind == SelectorKind::Highlights {
-            "Enter: jump · dh: delete selected"
+            "Enter: jump · dh: delete · e: edit note"
         } else if sel.kind == SelectorKind::Bookmarks {
             "Enter: jump · db: delete selected"
+        } else if sel.kind == SelectorKind::Recent {
+            "Enter: open · dd: remove from recent"
         } else if sel.delete_mode {
             "Enter: delete selected · Esc: close"
         } else {
@@ -4702,7 +4904,7 @@ impl FoliokeyApp {
                     "<f8>/<f11>    dark mode / fullscreen",
                     "<S-v>         cycle page layout",
                     "vs / ve / vo  single / even-left / odd-left dual page",
-                    "o / O         open file / recent documents",
+                    "o / O         open file / recent (O: dd removes recent row)",
                     "<C-p>         print dialog",
                     "<C-s>         save a copy of this PDF",
                     "i             document info (path, size, MD5)",
@@ -4711,6 +4913,8 @@ impl FoliokeyApp {
                     "db            delete closest bookmark, or selected row in gb/gB",
                     "h<a-z>        label the selected text as a highlight",
                     "gh / gH / dh  list here / list all / delete",
+                    "e             edit note on selected highlight",
+                    "Esc           clear selection + search marks",
                     "y             copy selected text",
                     "u / <C-z>     undo annotation change",
                     "<C-r>/<C-y>   redo annotation change",

@@ -20,6 +20,8 @@ pub struct DocRecord {
     pub offset_y: f64,
     pub page_layout: String,
     pub last_access: i64,
+    /// Last visible page (0-based) saved by `persist`.
+    pub page: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +52,8 @@ pub struct Highlight {
     /// page-local rectangles in PDF points: (x0, y0, x1, y1)
     pub rects: Vec<(f32, f32, f32, f32)>,
     pub created: i64,
+    /// free-form user note attached to this highlight
+    pub note: String,
 }
 
 pub struct Db {
@@ -78,7 +82,8 @@ impl Db {
                 offset_x    REAL NOT NULL DEFAULT 0.0,
                 offset_y    REAL NOT NULL DEFAULT 0.0,
                 page_layout TEXT NOT NULL DEFAULT 'single',
-                last_access INTEGER NOT NULL DEFAULT 0
+                last_access INTEGER NOT NULL DEFAULT 0,
+                page        INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS marks (
@@ -109,7 +114,8 @@ impl Db {
                 page   INTEGER NOT NULL,
                 text   TEXT NOT NULL,
                 rects  TEXT NOT NULL,
-                created INTEGER NOT NULL
+                created INTEGER NOT NULL,
+                note   TEXT NOT NULL DEFAULT ''
             );
             ",
         )?;
@@ -122,6 +128,24 @@ impl Db {
         if !columns.iter().any(|name| name == "page_layout") {
             conn.execute(
                 "ALTER TABLE documents ADD COLUMN page_layout TEXT NOT NULL DEFAULT 'single'",
+                [],
+            )?;
+        }
+        // Persist the last visible page for Recent (`O`): `p. X/N`.
+        if !columns.iter().any(|name| name == "page") {
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN page INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        // Highlights created before notes existed keep an empty note.
+        let hl_columns = conn
+            .prepare("PRAGMA table_info(highlights)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if !hl_columns.iter().any(|name| name == "note") {
+            conn.execute(
+                "ALTER TABLE highlights ADD COLUMN note TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
         }
@@ -180,7 +204,7 @@ impl Db {
     pub fn document_by_id(&self, id: i64) -> Result<Option<DocRecord>> {
         self.conn
             .query_row(
-                "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access FROM documents WHERE id=?1",
+                "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access,page FROM documents WHERE id=?1",
                 params![id],
                 |r| Ok(DocRecord {
                     id: r.get(0)?,
@@ -193,6 +217,7 @@ impl Db {
                     offset_y: r.get(7)?,
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
+                    page: r.get(10)?,
                 }),
             )
             .optional()
@@ -201,7 +226,7 @@ impl Db {
 
     pub fn recent(&self, limit: usize) -> Result<Vec<DocRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access FROM documents ORDER BY last_access DESC LIMIT ?1",
+            "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access,page FROM documents ORDER BY last_access DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok(DocRecord {
@@ -215,6 +240,7 @@ impl Db {
                 offset_y: r.get(7)?,
                 page_layout: r.get(8)?,
                 last_access: r.get(9)?,
+                page: r.get(10)?,
             })
         })?;
         let mut out = Vec::new();
@@ -231,10 +257,11 @@ impl Db {
         offset_x: f64,
         offset_y: f64,
         page_layout: &str,
+        page: i32,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE documents SET zoom=?2, offset_x=?3, offset_y=?4, page_layout=?5, last_access=?6 WHERE id=?1",
-            params![id, zoom, offset_x, offset_y, page_layout, Self::now()],
+            "UPDATE documents SET zoom=?2, offset_x=?3, offset_y=?4, page_layout=?5, last_access=?6, page=?7 WHERE id=?1",
+            params![id, zoom, offset_x, offset_y, page_layout, Self::now(), page],
         )?;
         Ok(())
     }
@@ -299,7 +326,7 @@ impl Db {
     pub fn all_marks(&self) -> Result<Vec<(DocRecord, Mark)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
-                    m.symbol,m.page,m.x,m.y,m.zoom
+                    m.symbol,m.page,m.x,m.y,m.zoom,d.page
              FROM marks m JOIN documents d ON d.id=m.doc_id
              ORDER BY m.symbol, d.last_access DESC",
         )?;
@@ -316,6 +343,7 @@ impl Db {
                     offset_y: r.get(7)?,
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
+                    page: r.get(15)?,
                 },
                 Mark {
                     symbol: r.get(10)?,
@@ -382,7 +410,7 @@ impl Db {
     pub fn all_bookmarks(&self) -> Result<Vec<(DocRecord, Bookmark)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
-                    b.id,b.desc,b.page,b.x,b.y,b.created
+                    b.id,b.desc,b.page,b.x,b.y,b.created,d.page
              FROM bookmarks b JOIN documents d ON d.id=b.doc_id
              ORDER BY d.last_access DESC, b.page, b.y",
         )?;
@@ -399,6 +427,7 @@ impl Db {
                     offset_y: r.get(7)?,
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
+                    page: r.get(16)?,
                 },
                 Bookmark {
                     id: r.get(10)?,
@@ -462,7 +491,7 @@ impl Db {
     ) -> Result<i64> {
         let json = serde_json::to_string(rects)?;
         self.conn.execute(
-            "INSERT INTO highlights (doc_id,kind,page,text,rects,created) VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO highlights (doc_id,kind,page,text,rects,created,note) VALUES (?1,?2,?3,?4,?5,?6,'')",
             params![doc_id, kind, page, text, json, Self::now()],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -470,7 +499,7 @@ impl Db {
 
     pub fn highlights(&self, doc_id: i64) -> Result<Vec<Highlight>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,kind,page,text,rects,created FROM highlights WHERE doc_id=?1 ORDER BY page, id",
+            "SELECT id,kind,page,text,rects,created,note FROM highlights WHERE doc_id=?1 ORDER BY page, id",
         )?;
         let rows = stmt.query_map(params![doc_id], |r| {
             let json: String = r.get(4)?;
@@ -482,6 +511,7 @@ impl Db {
                 text: r.get(3)?,
                 rects,
                 created: r.get(5)?,
+                note: r.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -494,7 +524,7 @@ impl Db {
     pub fn all_highlights(&self) -> Result<Vec<(DocRecord, Highlight)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
-                    h.id,h.kind,h.page,h.text,h.rects,h.created
+                    h.id,h.kind,h.page,h.text,h.rects,h.created,h.note,d.page
              FROM highlights h JOIN documents d ON d.id=h.doc_id
              ORDER BY d.last_access DESC, h.page, h.id",
         )?;
@@ -513,6 +543,7 @@ impl Db {
                     offset_y: r.get(7)?,
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
+                    page: r.get(17)?,
                 },
                 Highlight {
                     id: r.get(10)?,
@@ -521,6 +552,7 @@ impl Db {
                     text: r.get(13)?,
                     rects,
                     created: r.get(15)?,
+                    note: r.get(16)?,
                 },
             ))
         })?;
@@ -531,16 +563,32 @@ impl Db {
         Ok(out)
     }
 
+    /// Remove a document from Recent (and, via ON DELETE CASCADE, its marks,
+    /// bookmarks and highlights). Does not touch the PDF on disk.
+    pub fn forget_document_path(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM documents WHERE path=?1", params![path])?;
+        Ok(())
+    }
+
     pub fn delete_highlight(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM highlights WHERE id=?1", params![id])?;
         Ok(())
     }
 
+    pub fn set_highlight_note(&self, id: i64, note: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE highlights SET note=?2 WHERE id=?1",
+            params![id, note],
+        )?;
+        Ok(())
+    }
+
     pub fn highlight_by_id(&self, id: i64) -> Result<Option<Highlight>> {
         self.conn
             .query_row(
-                "SELECT id,kind,page,text,rects,created FROM highlights WHERE id=?1",
+                "SELECT id,kind,page,text,rects,created,note FROM highlights WHERE id=?1",
                 params![id],
                 |r| {
                     let json: String = r.get(4)?;
@@ -553,6 +601,7 @@ impl Db {
                         text: r.get(3)?,
                         rects,
                         created: r.get(5)?,
+                        note: r.get(6)?,
                     })
                 },
             )
@@ -564,8 +613,8 @@ impl Db {
     pub fn restore_highlight(&self, doc_id: i64, h: &Highlight) -> Result<()> {
         let json = serde_json::to_string(&h.rects)?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO highlights (id,doc_id,kind,page,text,rects,created) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![h.id, doc_id, h.kind, h.page, h.text, json, h.created],
+            "INSERT OR REPLACE INTO highlights (id,doc_id,kind,page,text,rects,created,note) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![h.id, doc_id, h.kind, h.page, h.text, json, h.created, h.note],
         )?;
         Ok(())
     }
@@ -617,5 +666,56 @@ mod tests {
         let remaining = db.bookmarks(doc).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, second);
+    }
+
+    #[test]
+    fn highlight_note_is_empty_then_editable_and_exported_by_id() {
+        let db = in_memory();
+        let doc = db
+            .upsert_document(Path::new("/tmp/a.pdf"), "sum-a", "a", 10)
+            .unwrap();
+        let id = db
+            .add_highlight(doc, "a", 0, "quoted", &[(0.0, 0.0, 1.0, 1.0)])
+            .unwrap();
+        assert_eq!(db.highlight_by_id(id).unwrap().unwrap().note, "");
+        db.set_highlight_note(id, "my note").unwrap();
+        assert_eq!(db.highlight_by_id(id).unwrap().unwrap().note, "my note");
+        let all = db.all_highlights().unwrap();
+        assert_eq!(all[0].1.note, "my note");
+        // undo/redo re-insert preserves the note
+        db.delete_highlight(id).unwrap();
+        db.restore_highlight(doc, &all[0].1).unwrap();
+        assert_eq!(db.highlight_by_id(id).unwrap().unwrap().note, "my note");
+    }
+
+    #[test]
+    fn forget_document_path_removes_doc_and_cascades_but_not_other_docs() {
+        let db = in_memory();
+        let a = db
+            .upsert_document(Path::new("/tmp/a.pdf"), "sum-a", "a", 10)
+            .unwrap();
+        let b = db
+            .upsert_document(Path::new("/tmp/b.pdf"), "sum-b", "b", 10)
+            .unwrap();
+        db.add_bookmark(a, "x", 1, 0.0, 0.0).unwrap();
+        db.add_bookmark(b, "y", 1, 0.0, 0.0).unwrap();
+        db.forget_document_path("/tmp/a.pdf").unwrap();
+        assert!(db.document_by_id(a).unwrap().is_none());
+        assert!(db.bookmarks(a).unwrap().is_empty());
+        assert!(db.document_by_id(b).unwrap().is_some());
+        assert_eq!(db.bookmarks(b).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recent_persists_last_page_and_position() {
+        let db = in_memory();
+        let doc = db
+            .upsert_document(Path::new("/tmp/a.pdf"), "sum-a", "a", 10)
+            .unwrap();
+        db.save_position(doc, 1.0, 0.0, 100.0, "single", 4).unwrap();
+        let rec = db.recent(1).unwrap().into_iter().next().unwrap();
+        assert_eq!(rec.page, 4);
+        assert_eq!(rec.page_count, 10);
+        assert!(rec.last_access > 0);
     }
 }
