@@ -270,10 +270,11 @@ impl Db {
         offset_y: f64,
         page_layout: &str,
         page: i32,
+        rotation: u16,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE documents SET zoom=?2, offset_x=?3, offset_y=?4, page_layout=?5, last_access=?6, page=?7 WHERE id=?1",
-            params![id, zoom, offset_x, offset_y, page_layout, Self::now(), page],
+            "UPDATE documents SET zoom=?2, offset_x=?3, offset_y=?4, page_layout=?5, last_access=?6, page=?7, rotation=?8 WHERE id=?1",
+            params![id, zoom, offset_x, offset_y, page_layout, Self::now(), page, rotation as i64],
         )?;
         Ok(())
     }
@@ -727,9 +728,10 @@ mod tests {
         let doc = db
             .upsert_document(Path::new("/tmp/a.pdf"), "sum-a", "a", 10)
             .unwrap();
-        db.save_position(doc, 1.0, 0.0, 100.0, "single", 4).unwrap();
+        db.save_position(doc, 1.0, 0.0, 100.0, "single", 4, 90).unwrap();
         let rec = db.recent(1).unwrap().into_iter().next().unwrap();
         assert_eq!(rec.page, 4);
+        assert_eq!(rec.rotation, 90);
         assert_eq!(rec.page_count, 10);
         assert!(rec.last_access > 0);
     }

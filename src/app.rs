@@ -1375,9 +1375,10 @@ impl FoliokeyApp {
         self.doc_path = Some(path.to_path_buf());
         self.doc_mtime = Self::file_mtime(path);
         self.last_reload_check = Instant::now();
-        // Rotation is a per-session view setting; a newly opened file starts
-        // upright. Reloads restore the previous angle explicitly.
-        self.rotation = 0;
+        self.rotation = saved
+            .as_ref()
+            .map(|d| normalize_rotation(d.rotation))
+            .unwrap_or(0);
         self.zoom = saved
             .as_ref()
             .map(|d| d.zoom as f32)
@@ -1573,6 +1574,7 @@ impl FoliokeyApp {
                 self.offset_y as f64,
                 self.page_layout.storage_name(),
                 page as i32,
+                self.rotation,
             ) {
                 log::warn!("could not save position: {e:#}");
             }
