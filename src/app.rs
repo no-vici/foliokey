@@ -552,6 +552,8 @@ enum UndoOp {
     /// keep them in a single history entry so `u` removes the whole highlight.
     HighlightsAdded(i64, Vec<Highlight>),
     MarkDeleted(i64, Mark),
+    /// Setting a mark; `Option` restores a previous mark on undo.
+    MarkSet(i64, Option<Mark>, Mark),
 }
 
 impl UndoOp {
@@ -561,7 +563,8 @@ impl UndoOp {
             | Self::BookmarkDeleted(id, _)
             | Self::HighlightDeleted(id, _)
             | Self::HighlightsAdded(id, _)
-            | Self::MarkDeleted(id, _) => *id,
+            | Self::MarkDeleted(id, _)
+            | Self::MarkSet(id, _, _) => *id,
         }
     }
 }
@@ -1443,6 +1446,10 @@ impl FoliokeyApp {
         let (page, x, y) = self.current_position();
         let zoom = self.zoom;
         let rotation = self.rotation;
+        // Capture in unrotated PDF space before resetting `rotation`, and in
+        // absolute scroll position, then re-derive display coordinates after
+        // the rebuild so reloads keep the exact spot.
+        let (x_doc, y_doc) = self.document_point(page, x, y);
         if let Ok(sum) = checksum(&path) {
             let _ = self.db.refresh_checksum(&path, &sum);
         }
@@ -1452,7 +1459,8 @@ impl FoliokeyApp {
                 self.rotation = rotation;
                 self.rebuild_layout();
                 self.set_zoom(zoom);
-                self.scroll_to(page, x, y);
+                let (x_disp, y_disp) = self.display_point(page, x_doc, y_doc);
+                self.scroll_to(page, x_disp, y_disp);
                 self.clamp_scroll();
                 self.status = "document reloaded".to_string();
             }
@@ -2048,10 +2056,15 @@ impl FoliokeyApp {
                         let visible_pts = (group_pts * content_w / full_w.max(1.0)).max(1.0);
                         let new_zoom = ((self.viewport.x - 40.0) / visible_pts).clamp(0.25, 8.0);
                         self.set_zoom(new_zoom);
-                        let group_w = self.page_group_width.get(page).copied().unwrap_or(0.0);
-                        let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
-                        let content_center = (x0 + x1) * 0.5;
-                        self.offset_x = group_w / 2.0 - slot - content_center * self.zoom;
+                        if self.page_layout == PageLayout::Single {
+                            let group_w = self.page_group_width.get(page).copied().unwrap_or(0.0);
+                            let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
+                            let content_center = (x0 + x1) * 0.5;
+                            self.offset_x = group_w / 2.0 - slot - content_center * self.zoom;
+                        } else {
+                            // Dual-page: fit/center the whole row, not one page.
+                            self.offset_x = 0.0;
+                        }
                         self.clamp_scroll();
                     }
                 }
@@ -2293,10 +2306,25 @@ impl FoliokeyApp {
                         let (page, x_disp, y_disp) = self.current_position();
                         let (x, y) = self.document_point(page, x_disp, y_disp);
                         let s = symbol.to_string();
+                        // Remember any previous mark so `u` restores it.
+                        let old = self
+                            .db
+                            .marks(id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|m| m.symbol == s);
                         match self.db.set_mark(id, &s, page as i32, x, y, self.zoom) {
                             Ok(_) => {
+                                let new = Mark {
+                                    symbol: s.clone(),
+                                    page: page as i32,
+                                    x,
+                                    y,
+                                    zoom: self.zoom,
+                                };
+                                self.record_undo(|doc_id| UndoOp::MarkSet(doc_id, old, new));
                                 self.reload_annotations().ok();
-                                self.status = format!("mark {s} set");
+                                self.status = format!("mark {s} set · u to undo");
                             }
                             Err(e) => self.status = format!("mark failed: {e}"),
                         }
@@ -2317,6 +2345,8 @@ impl FoliokeyApp {
                     match self.db.set_highlight_note(id, &text) {
                         Ok(()) => {
                             self.reload_annotations().ok();
+                            // Keep an open `gh`/`gH` in sync immediately.
+                            self.rebuild_open_highlight_selector();
                             self.status = if text.is_empty() {
                                 "note cleared".to_string()
                             } else {
@@ -3129,6 +3159,15 @@ impl FoliokeyApp {
                     self.db.delete_mark(doc_id, &mark.symbol)?;
                 } else {
                     self.db.restore_mark(doc_id, mark)?;
+                }
+            }
+            UndoOp::MarkSet(_, old, new) => {
+                if original {
+                    self.db.restore_mark(doc_id, new)?;
+                } else if let Some(old) = old {
+                    self.db.restore_mark(doc_id, old)?;
+                } else {
+                    self.db.delete_mark(doc_id, &new.symbol)?;
                 }
             }
         }

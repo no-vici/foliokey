@@ -22,6 +22,8 @@ pub struct DocRecord {
     pub last_access: i64,
     /// Last visible page (0-based) saved by `persist`.
     pub page: i32,
+    /// Last display rotation (0/90/180/270), restored on reopen.
+    pub rotation: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -83,7 +85,8 @@ impl Db {
                 offset_y    REAL NOT NULL DEFAULT 0.0,
                 page_layout TEXT NOT NULL DEFAULT 'single',
                 last_access INTEGER NOT NULL DEFAULT 0,
-                page        INTEGER NOT NULL DEFAULT 0
+                page        INTEGER NOT NULL DEFAULT 0,
+                rotation    INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS marks (
@@ -135,6 +138,13 @@ impl Db {
         if !columns.iter().any(|name| name == "page") {
             conn.execute(
                 "ALTER TABLE documents ADD COLUMN page INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        // Persist per-document view rotation (0/90/180/270) across sessions.
+        if !columns.iter().any(|name| name == "rotation") {
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }
@@ -204,7 +214,7 @@ impl Db {
     pub fn document_by_id(&self, id: i64) -> Result<Option<DocRecord>> {
         self.conn
             .query_row(
-                "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access,page FROM documents WHERE id=?1",
+                "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access,page,rotation FROM documents WHERE id=?1",
                 params![id],
                 |r| Ok(DocRecord {
                     id: r.get(0)?,
@@ -218,6 +228,7 @@ impl Db {
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
                     page: r.get(10)?,
+                    rotation: r.get::<_, i64>(11).unwrap_or(0) as u16,
                 }),
             )
             .optional()
@@ -226,7 +237,7 @@ impl Db {
 
     pub fn recent(&self, limit: usize) -> Result<Vec<DocRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access,page FROM documents ORDER BY last_access DESC LIMIT ?1",
+            "SELECT id,path,checksum,title,page_count,zoom,offset_x,offset_y,page_layout,last_access,page,rotation FROM documents ORDER BY last_access DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok(DocRecord {
@@ -241,6 +252,7 @@ impl Db {
                 page_layout: r.get(8)?,
                 last_access: r.get(9)?,
                 page: r.get(10)?,
+                rotation: r.get::<_, i64>(11).unwrap_or(0) as u16,
             })
         })?;
         let mut out = Vec::new();
@@ -326,7 +338,7 @@ impl Db {
     pub fn all_marks(&self) -> Result<Vec<(DocRecord, Mark)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
-                    m.symbol,m.page,m.x,m.y,m.zoom,d.page
+                    m.symbol,m.page,m.x,m.y,m.zoom,d.page,d.rotation
              FROM marks m JOIN documents d ON d.id=m.doc_id
              ORDER BY m.symbol, d.last_access DESC",
         )?;
@@ -344,6 +356,7 @@ impl Db {
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
                     page: r.get(15)?,
+                    rotation: r.get::<_, i64>(16).unwrap_or(0) as u16,
                 },
                 Mark {
                     symbol: r.get(10)?,
@@ -410,7 +423,7 @@ impl Db {
     pub fn all_bookmarks(&self) -> Result<Vec<(DocRecord, Bookmark)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
-                    b.id,b.desc,b.page,b.x,b.y,b.created,d.page
+                    b.id,b.desc,b.page,b.x,b.y,b.created,d.page,d.rotation
              FROM bookmarks b JOIN documents d ON d.id=b.doc_id
              ORDER BY d.last_access DESC, b.page, b.y",
         )?;
@@ -428,6 +441,7 @@ impl Db {
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
                     page: r.get(16)?,
+                    rotation: r.get::<_, i64>(17).unwrap_or(0) as u16,
                 },
                 Bookmark {
                     id: r.get(10)?,
@@ -524,7 +538,7 @@ impl Db {
     pub fn all_highlights(&self) -> Result<Vec<(DocRecord, Highlight)>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id,d.path,d.checksum,d.title,d.page_count,d.zoom,d.offset_x,d.offset_y,d.page_layout,d.last_access,
-                    h.id,h.kind,h.page,h.text,h.rects,h.created,h.note,d.page
+                    h.id,h.kind,h.page,h.text,h.rects,h.created,h.note,d.page,d.rotation
              FROM highlights h JOIN documents d ON d.id=h.doc_id
              ORDER BY d.last_access DESC, h.page, h.id",
         )?;
@@ -544,6 +558,7 @@ impl Db {
                     page_layout: r.get(8)?,
                     last_access: r.get(9)?,
                     page: r.get(17)?,
+                    rotation: r.get::<_, i64>(18).unwrap_or(0) as u16,
                 },
                 Highlight {
                     id: r.get(10)?,
