@@ -1436,6 +1436,9 @@ impl FoliokeyApp {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.reload_annotations()?;
+        if self.viewport.x > 0.0 {
+            self.fit_width();
+        }
         self.clamp_scroll();
         self.pending_password_path = None;
         self.status = format!("Opened {}", title);
@@ -1459,6 +1462,21 @@ impl FoliokeyApp {
 
     /// Reload when a LaTeX/ConTeXt/Typst build rewrites the open PDF, keeping
     /// the page position and the document's database identity.
+    fn fit_width(&mut self) {
+        if let Some(doc) = &self.doc {
+            let (page, _, _) = self.current_position();
+            let (w, _) = doc.page_size_rotated(page, self.rotation);
+            let group_w = self
+                .page_group_width
+                .get(page)
+                .copied()
+                .unwrap_or(w * self.zoom);
+            let group_pts = (group_w / self.zoom).max(1.0);
+            self.set_zoom(((self.viewport.x - 40.0) / group_pts).clamp(0.25, 8.0));
+            self.offset_x = 0.0;
+        }
+    }
+
     fn reload_document_if_changed(&mut self) {
         if self.last_reload_check.elapsed() < Duration::from_secs(1) {
             return;
@@ -1779,6 +1797,14 @@ impl FoliokeyApp {
                     }
                     egui::Event::Text(text) => {
                         self.handle_text(text);
+                    }
+                    egui::Event::Copy => {
+                        self.handle_key(
+                            egui::Key::C,
+                            egui::Modifiers::CTRL,
+                            &mut open_dialog,
+                            &mut quit,
+                        );
                     }
                     egui::Event::MouseWheel {
                         delta,
@@ -2183,20 +2209,7 @@ impl FoliokeyApp {
             }
             Command::ZoomIn => self.set_zoom(self.zoom * 1.15_f32.powi(n as i32)),
             Command::ZoomOut => self.set_zoom(self.zoom / 1.15_f32.powi(n as i32)),
-            Command::FitWidth => {
-                if let Some(doc) = &self.doc {
-                    let (page, _, _) = self.current_position();
-                    let (w, _) = doc.page_size_rotated(page, self.rotation);
-                    let group_w = self
-                        .page_group_width
-                        .get(page)
-                        .copied()
-                        .unwrap_or(w * self.zoom);
-                    let group_pts = (group_w / self.zoom).max(1.0);
-                    self.set_zoom(((self.viewport.x - 40.0) / group_pts).clamp(0.25, 8.0));
-                    self.offset_x = 0.0;
-                }
-            }
+            Command::FitWidth => self.fit_width(),
             Command::FitWidthNoMargins => {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
