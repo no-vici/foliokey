@@ -160,144 +160,29 @@ pub fn ensure_keymap() -> Result<()> {
         }
     };
 
-    add("goto_beginning      gg", "goto_beginning", "gg", "");
-    add("goto_end            G", "goto_end", "G", "");
-    add("goto_end            <end>", "goto_end", "<end>", "");
-    add("goto_page           <home>", "goto_page", "<home>", "");
-    add("goto_toc            t", "goto_toc", "t", "");
-    add("screen_down         <space>", "screen_down", "<space>", "");
-    add(
-        "screen_up           <S-space>",
-        "screen_up",
-        "<S-space>",
-        "",
-    );
-    add("half_page_down      <C-d>", "half_page_down", "<C-d>", "");
-    add("half_page_up        <C-u>", "half_page_up", "<C-u>", "");
-    add("scroll_down         j", "scroll_down", "j", "");
-    add("scroll_up           k", "scroll_up", "k", "");
-    add(
-        "next_page           <pagedown>",
-        "next_page",
-        "<pagedown>",
-        "",
-    );
-    add(
-        "next_page           <C-pagedown>",
-        "next_page",
-        "<C-pagedown>",
-        "",
-    );
-    add("prev_page           <pageup>", "prev_page", "<pageup>", "");
-    add(
-        "prev_page           <C-pageup>",
-        "prev_page",
-        "<C-pageup>",
-        "",
-    );
-    add(
-        "history_back        <backspace>",
-        "history_back",
-        "<backspace>",
-        "",
-    );
-    add(
-        "history_back        <C-left>",
-        "history_back",
-        "<C-left>",
-        "",
-    );
-    add(
-        "history_forward     <C-right>",
-        "history_forward",
-        "<C-right>",
-        "",
-    );
-    add("scroll_left         <left>", "scroll_left", "<left>", "");
-    add("scroll_right        <right>", "scroll_right", "<right>", "");
-    add("zoom_in             =", "zoom_in", "=", "");
-    add("zoom_in             +", "zoom_in", "+", "");
-    add("zoom_in             <S-=>", "zoom_in", "<S-=>", "");
-    add("zoom_in             <S-+>", "zoom_in", "<S-+>", "");
-    add("zoom_out            -", "zoom_out", "-", "");
-    add("fit_width           <f9>", "fit_width", "<f9>", "");
-    // Older configs wrongly mapped F10 to fit_width; append the correct one
-    // so the later binding wins without deleting a user's custom line.
-    add(
-        "fit_width_no_margins <f10>",
-        "fit_width_no_margins",
-        "<f10>",
-        "fit_width",
-    );
-    add("fit_page            <f12>", "fit_page", "<f12>", "");
-    add(
-        "toggle_fullscreen   <f11>",
-        "toggle_fullscreen",
-        "<f11>",
-        "",
-    );
-    add(
-        "toggle_presentation <f5>",
-        "toggle_presentation",
-        "<f5>",
-        "",
-    );
-    add("toggle_dark_mode    <f8>", "toggle_dark_mode", "<f8>", "");
-    add("rotate_cw           r", "rotate_cw", "r", "");
-    add("rotate_ccw          R", "rotate_ccw", "R", "");
-    add(
-        "cycle_page_layout   <S-v>",
-        "cycle_page_layout",
-        "<S-v>",
-        "",
-    );
-    add("single_page         vs", "single_page", "vs", "");
-    add("dual_page_even_left ve", "dual_page_even_left", "ve", "");
-    add("dual_page_odd_left  vo", "dual_page_odd_left", "vo", "");
-    add("open_document       o", "open_document", "o", "");
-    add("open_recent         O", "open_recent", "O", "");
-    add("print               <C-p>", "print", "<C-p>", "");
-    add("save_copy           <C-s>", "save_copy", "<C-s>", "");
-    add("document_info       i", "document_info", "i", "");
-    add("search              /", "search", "/", "");
-    add("search              <C-f>", "search", "<C-f>", "");
-    add("next_item           n", "next_item", "n", "");
-    add("prev_item           N", "prev_item", "N", "");
-    add("add_bookmark        b", "add_bookmark", "b", "");
-    add("show_bookmarks      gb", "show_bookmarks", "gb", "");
-    add("show_all_bookmarks  gB", "show_all_bookmarks", "gB", "");
-    add("delete_bookmark     db", "delete_bookmark", "db", "");
-    add("set_mark            m", "set_mark", "m", "");
-    add("goto_mark           `", "goto_mark", "`", "");
-    add("show_marks          gm", "show_marks", "gm", "");
-    add("delete_mark         dm", "delete_mark", "dm", "");
-    add(
-        "add_highlight       h <enter>",
-        "add_highlight",
-        "h <enter>",
-        "",
-    );
-    for kind in 'a'..='z' {
-        let name = format!("highlight_{kind}");
-        let seq = format!("h{kind}");
-        let line = format!("highlight_{kind}       {seq}");
-        add(&line, &name, &seq, "");
+    // Single source of truth: iterate the bundled keys.config instead of
+    // duplicating ~100 add(...) calls. User `text` is only consulted to see
+    // which defaults are missing; keep the F10 migration exception.
+    let defaults = include_str!("../config/keys.config");
+    for line in defaults.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(cmd) = parts.next() else { continue };
+        let key = parts.collect::<Vec<_>>().join(" ");
+        if key.is_empty() {
+            continue;
+        }
+        // `fit_width_no_margins <f10>` must win over an old `fit_width <f10>`.
+        let except = if cmd == "fit_width_no_margins" && key == "<f10>" {
+            "fit_width"
+        } else {
+            ""
+        };
+        add(trimmed, cmd, &key, except);
     }
-    add("show_highlights     gh", "show_highlights", "gh", "");
-    add("show_all_highlights gH", "show_all_highlights", "gH", "");
-    add("delete_highlight    dh", "delete_highlight", "dh", "");
-    add("yank                y", "yank", "y", "");
-    add("undo                u", "undo", "u", "");
-    add("undo                <C-z>", "undo", "<C-z>", "");
-    add("redo                <C-r>", "redo", "<C-r>", "");
-    add("redo                <C-y>", "redo", "<C-y>", "");
-    add("toggle_sidebar      <C-b>", "toggle_sidebar", "<C-b>", "");
-    add("command_palette     :", "command_palette", ":", "");
-    add("command_palette     <S-:>", "command_palette", "<S-:>", "");
-    add("help                ?", "help", "?", "");
-    add("help                <S-?>", "help", "<S-?>", "");
-    add("quit                q", "quit", "q", "");
-    add("quit                <C-q>", "quit", "<C-q>", "");
 
     if !additions.is_empty() {
         let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;

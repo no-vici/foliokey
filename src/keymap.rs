@@ -170,6 +170,8 @@ pub enum Command {
     ShowHighlights,
     ShowAllHighlights,
     DeleteHighlight,
+    /// `e` · attach/edit a short note on the selected highlight.
+    EditHighlightNote,
     Yank,
     Undo,
     Redo,
@@ -177,6 +179,19 @@ pub enum Command {
     ExportAnnotationsMarkdown,
     CommandPalette,
     ToggleSidebar,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    PrevTab,
+    NextTab,
+    SwapTabPrev,
+    SwapTabNext,
+    /// Switch to 0-based tab index (`tab_1` .. `tab_9`).
+    SwitchTab(usize),
+    ToggleSplit,
+    ToggleSyncScroll,
+    FocusLeftPane,
+    FocusRightPane,
     Help,
     Quit,
 }
@@ -244,6 +259,7 @@ impl Command {
             "show_highlights" => Self::ShowHighlights,
             "show_all_highlights" => Self::ShowAllHighlights,
             "delete_highlight" => Self::DeleteHighlight,
+            "edit_highlight_note" => Self::EditHighlightNote,
             "yank" => Self::Yank,
             "undo" => Self::Undo,
             "redo" => Self::Redo,
@@ -251,6 +267,26 @@ impl Command {
             "export_annotations_markdown" => Self::ExportAnnotationsMarkdown,
             "command_palette" => Self::CommandPalette,
             "toggle_sidebar" => Self::ToggleSidebar,
+            "new_tab" => Self::NewTab,
+            "close_tab" => Self::CloseTab,
+            "reopen_tab" => Self::ReopenTab,
+            "prev_tab" => Self::PrevTab,
+            "next_tab" => Self::NextTab,
+            "swap_tab_prev" => Self::SwapTabPrev,
+            "swap_tab_next" => Self::SwapTabNext,
+            "tab_1" => Self::SwitchTab(0),
+            "tab_2" => Self::SwitchTab(1),
+            "tab_3" => Self::SwitchTab(2),
+            "tab_4" => Self::SwitchTab(3),
+            "tab_5" => Self::SwitchTab(4),
+            "tab_6" => Self::SwitchTab(5),
+            "tab_7" => Self::SwitchTab(6),
+            "tab_8" => Self::SwitchTab(7),
+            "tab_9" => Self::SwitchTab(8),
+            "toggle_split" => Self::ToggleSplit,
+            "toggle_sync_scroll" => Self::ToggleSyncScroll,
+            "focus_left_pane" => Self::FocusLeftPane,
+            "focus_right_pane" => Self::FocusRightPane,
             "help" => Self::Help,
             "quit" => Self::Quit,
             _ => return None,
@@ -653,5 +689,36 @@ mod tests {
             map.handle(stroke(Key::I, false, false), 0),
             Some((Command::DocumentInfo, 1))
         );
+    }
+
+    #[test]
+    fn parses_tab_bindings() {
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::T, true, false), 0),
+            Some((Command::NewTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::W, true, false), 0),
+            Some((Command::CloseTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::OpenBracket, false, false), 0),
+            Some((Command::PrevTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::CloseBracket, false, false), 0),
+            Some((Command::NextTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::OpenCurlyBracket, false, false), 0),
+            Some((Command::SwapTabPrev, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::CloseCurlyBracket, false, false), 0),
+            Some((Command::SwapTabNext, 1))
+        );
+        let alt1 = Stroke::parse_token("<A-1>").unwrap();
+        assert_eq!(map.handle(alt1, 0), Some((Command::SwitchTab(0), 1)));
     }
 }

@@ -6,6 +6,6 @@
 *.tar.gz
 *.pkg.tar.zst
 foliokey-codebase.txt
-*.log
-*.tuc
-*.pgf
+docs/*.log
+docs/*.tuc
+docs/*.pgf

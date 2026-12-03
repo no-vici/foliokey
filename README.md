@@ -53,7 +53,7 @@ A keyboard-first PDF reader that remembers where you were.
 | `<f8>` / `<f11>` | Toggle dark mode / fullscreen |
 | `<C-b>` | Toggle left side pane (dropdown: thumbnails / annotations / bookmarks / marks / TOC) |
 | `<S-v>` / `vs` / `ve` / `vo` | Cycle layout / single / even-left / odd-left dual page |
-| `o` / `O` | Open file / recent documents (encrypted PDFs prompt for a password) |
+| `o` / `O` | Open file / recent documents (encrypted PDFs prompt for a password; `O` hides dead files, shows last-open + page, `dd` removes a row from Recent) |
 | `<C-p>` | Print dialog (printer, pages, paper, sides, scaling, copies) |
 | `<C-s>` | Save a copy of the open PDF to another folder |
 | `i` | Document info: path, page count, page size, PDF metadata, MD5 |
@@ -67,6 +67,8 @@ A keyboard-first PDF reader that remembers where you were.
 | `h` + letter | Highlight selected words |
 | `gh` / `gH` / `dh` | Highlight list here / all / delete selected |
 | `gh` then `dh` | Delete the highlighted row directly from the list |
+| `e` / `gh` then `e` | Edit note on selected highlight (saved + exported; also `edit_highlight_note`) |
+| `/` then `Esc` | Live result count + keyword marks while typing; `Esc` clears search marks when no prompt is open |
 | `y` | Copy selected text to clipboard |
 | `u` / `<C-z>` | Undo last annotation change |
 | `<C-r>` / `<C-y>` | Redo annotation change |
@@ -97,11 +99,11 @@ A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; its keycaps use S
 
 ## Downloads
 
-The [latest release](https://github.com/no-vici/foliokey/releases/tag/v0.2.0) ships packages built by GitHub Actions:
+The [latest release](https://github.com/no-vici/foliokey/releases/tag/v0.3.0) ships packages built by GitHub Actions:
 
-- `foliokey-0.2.0-1-x86_64.pkg.tar.zst` — Arch package for `sudo pacman -U`
-- `foliokey-0.2.0-linux-x86_64.tar.gz`
-- `foliokey-0.2.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
+- `foliokey-0.3.0-1-x86_64.pkg.tar.zst` — Arch package for `sudo pacman -U`
+- `foliokey-0.3.0-linux-x86_64.tar.gz`
+- `foliokey-0.3.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
 
 The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Open the DMG and drag `foliokey.app` to Applications. Configs, README, tutorial PDF and icon are bundled inside the app; the default config files are copied to `~/.config/foliokey/` on first run. The Linux tarball contains the binary, default configs, README, tutorial PDF, SVG icon and an `install.sh` that installs everything under `~/.local/` and registers the desktop entry.
 

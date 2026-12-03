@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use eframe::Frame;
@@ -180,6 +182,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "dh · delete selected",
         Command::DeleteHighlight,
     ),
+    (
+        "edit_highlight_note",
+        "e · edit note on selected highlight",
+        Command::EditHighlightNote,
+    ),
     ("yank", "y · copy selected text", Command::Yank),
     (
         "undo",
@@ -220,6 +227,8 @@ enum PromptKind {
     Highlight,
     /// User/master password for an encrypted PDF. Text is masked on screen.
     Password,
+    /// Editing the short note attached to a highlight (`e`).
+    HighlightNote,
 }
 
 struct Prompt {
@@ -259,6 +268,9 @@ enum RenderMsg {
         scale: f32,
         rotation: u16,
         dark_mode: bool,
+        /// View revision at send time. Stale requests after zoom/rotation/
+        /// dark-mode changes are dropped in O(0ms) before rendering.
+        rev: u64,
         ctx: egui::Context,
     },
 }
@@ -276,9 +288,11 @@ struct RenderResult {
 
 /// MuPDF rendering happens on a dedicated thread so zooming and scrolling
 /// stay responsive on very large pages.
-fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
+fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>, Arc<AtomicU64>) {
     let (req_tx, req_rx) = mpsc::channel::<RenderMsg>();
     let (res_tx, res_rx) = mpsc::channel::<RenderResult>();
+    let view_rev = Arc::new(AtomicU64::new(0));
+    let worker_rev = view_rev.clone();
 
     thread::spawn(move || {
         let mut worker_doc: Option<PdfDocument> = None;
@@ -305,9 +319,13 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
                     scale,
                     rotation,
                     dark_mode,
+                    rev,
                     ctx,
                 } => {
-                    if gen != current_gen {
+                    // Drop stale requests in O(0ms) before touching MuPDF:
+                    // a quick scroll/zoom/rotate may have queued dozens of
+                    // pages that are no longer relevant.
+                    if gen != current_gen || rev != worker_rev.load(Ordering::Relaxed) {
                         continue;
                     }
                     let image = match &worker_doc {
@@ -360,7 +378,7 @@ fn spawn_render_worker() -> (Sender<RenderMsg>, Receiver<RenderResult>) {
         }
     });
 
-    (req_tx, res_rx)
+    (req_tx, res_rx, view_rev)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,6 +444,10 @@ struct SelectorItem {
     /// `db` inside a selector deletes this exact row instead of guessing the
     /// nearest bookmark on the current page.
     bookmark: Option<(i64, i64)>,
+    /// Document path, when this row represents a Recent entry; `dd` removes it.
+    recent_path: Option<PathBuf>,
+    /// Highlight id, when this row represents a highlight (`gh`/`gH`); `e` edits note.
+    highlight_id: Option<i64>,
 }
 
 struct Selector {
@@ -530,6 +552,8 @@ enum UndoOp {
     /// keep them in a single history entry so `u` removes the whole highlight.
     HighlightsAdded(i64, Vec<Highlight>),
     MarkDeleted(i64, Mark),
+    /// Setting a mark; `Option` restores a previous mark on undo.
+    MarkSet(i64, Option<Mark>, Mark),
 }
 
 impl UndoOp {
@@ -539,7 +563,8 @@ impl UndoOp {
             | Self::BookmarkDeleted(id, _)
             | Self::HighlightDeleted(id, _)
             | Self::HighlightsAdded(id, _)
-            | Self::MarkDeleted(id, _) => *id,
+            | Self::MarkDeleted(id, _)
+            | Self::MarkSet(id, _, _) => *id,
         }
     }
 }
@@ -559,6 +584,80 @@ struct HistoryEntry {
     y: f32,
     zoom: f32,
     rotation: u16,
+}
+
+#[derive(Clone, Debug)]
+struct TabState {
+    doc_path: Option<PathBuf>,
+    zoom: f32,
+    offset_x: f32,
+    offset_y: f32,
+    page_layout: PageLayout,
+    rotation: u16,
+    title: String,
+}
+
+impl Default for TabState {
+    fn default() -> Self {
+        Self {
+            doc_path: None,
+            zoom: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            page_layout: PageLayout::Single,
+            rotation: 0,
+            title: "New Tab".to_string(),
+        }
+    }
+}
+
+struct SplitPane {
+    doc: PdfDocument,
+    title: String,
+    zoom: f32,
+    offset_y: f32,
+    page_tops: Vec<f32>,
+    page_sizes: Vec<(f32, f32)>,
+    total_height: f32,
+    textures: HashMap<(usize, u32), egui::TextureHandle>,
+}
+
+impl SplitPane {
+    fn open(path: &Path, viewport_w: f32) -> Result<Self> {
+        let doc = PdfDocument::open(path)?;
+        let title = title_from_path(path);
+        let mut pane = Self {
+            doc,
+            title,
+            zoom: 1.0,
+            offset_y: 0.0,
+            page_tops: Vec::new(),
+            page_sizes: Vec::new(),
+            total_height: 0.0,
+            textures: HashMap::new(),
+        };
+        if viewport_w > 40.0 {
+            let (w, _) = pane.doc.page_size(0);
+            pane.zoom = ((viewport_w - 24.0) / w.max(1.0)).clamp(0.25, 8.0);
+        }
+        pane.rebuild_layout();
+        Ok(pane)
+    }
+
+    fn rebuild_layout(&mut self) {
+        self.page_tops.clear();
+        self.page_sizes.clear();
+        let mut y = 0.0_f32;
+        for p in 0..self.doc.page_count {
+            let (w, h) = self.doc.page_size(p);
+            let sw = w * self.zoom;
+            let sh = h * self.zoom;
+            self.page_tops.push(y);
+            self.page_sizes.push((sw, sh));
+            y += sh + 12.0;
+        }
+        self.total_height = y.max(1.0);
+    }
 }
 
 pub struct FoliokeyApp {
@@ -594,6 +693,7 @@ pub struct FoliokeyApp {
     doc_gen: u64,
     render_tx: Sender<RenderMsg>,
     render_rx: Receiver<RenderResult>,
+    view_rev: Arc<AtomicU64>,
     pending_renders: HashSet<u64>,
     textures: HashMap<u64, TextureHandle>,
     texture_order: Vec<u64>,
@@ -660,6 +760,12 @@ pub struct FoliokeyApp {
     history: Vec<HistoryEntry>,
     history_index: usize,
     last_save: Instant,
+    tabs: Vec<TabState>,
+    active_tab: usize,
+    closed_tabs: Vec<TabState>,
+    split_pane: Option<SplitPane>,
+    sync_scroll: bool,
+    split_focused: bool,
 }
 
 impl FoliokeyApp {
@@ -668,7 +774,7 @@ impl FoliokeyApp {
         ensure_prefs()?;
         let dark_mode = load_dark_mode();
         let db = Db::open()?;
-        let (render_tx, render_rx) = spawn_render_worker();
+        let (render_tx, render_rx, view_rev) = spawn_render_worker();
         let mut app = Self {
             keymap: Keymap::load(&keymap_path()),
             db,
@@ -691,6 +797,7 @@ impl FoliokeyApp {
             doc_gen: 0,
             render_tx,
             render_rx,
+            view_rev,
             pending_renders: HashSet::new(),
             textures: HashMap::new(),
             texture_order: Vec::new(),
@@ -745,6 +852,12 @@ impl FoliokeyApp {
             history: Vec::new(),
             history_index: 0,
             last_save: Instant::now(),
+            tabs: vec![TabState::default()],
+            active_tab: 0,
+            closed_tabs: Vec::new(),
+            split_pane: None,
+            sync_scroll: true,
+            split_focused: false,
         };
         if let Some(path) = initial_file {
             match app.open_document(&path) {
@@ -755,14 +868,39 @@ impl FoliokeyApp {
                 Ok(false) => {} // password prompt is already showing
                 Err(e) => app.status = format!("open failed: {e}"),
             }
-        } else if let Some(recent) = app.db.recent(1)?.into_iter().next() {
-            let path = PathBuf::from(&recent.path);
-            if path.exists() && app.open_document(&path)? {
-                let entry = app.current_entry();
-                app.push_history(entry);
-                app.status = format!("Restored {}", recent.title);
+        } else {
+            let (session_tabs, active_idx) = app.db.load_session_tabs().unwrap_or_default();
+            let restored: Vec<TabState> = session_tabs
+                .into_iter()
+                .filter(|t| Path::new(&t.path).exists())
+                .map(|t| {
+                    let path = PathBuf::from(&t.path);
+                    TabState {
+                        title: title_from_path(&path),
+                        doc_path: Some(path),
+                        zoom: (t.zoom as f32).clamp(0.25, 8.0),
+                        offset_x: t.offset_x as f32,
+                        offset_y: t.offset_y as f32,
+                        page_layout: PageLayout::from_storage(&t.page_layout),
+                        rotation: normalize_rotation(t.rotation),
+                    }
+                })
+                .collect();
+            if !restored.is_empty() {
+                app.tabs = restored;
+                app.active_tab = active_idx.min(app.tabs.len() - 1);
+                app.load_tab(app.active_tab);
+                app.status = format!("Restored {} tab(s)", app.tabs.len());
+            } else if let Some(recent) = app.db.recent(1)?.into_iter().next() {
+                let path = PathBuf::from(&recent.path);
+                if path.exists() && app.open_document(&path)? {
+                    let entry = app.current_entry();
+                    app.push_history(entry);
+                    app.status = format!("Restored {}", recent.title);
+                }
             }
         }
+        app.save_active_tab();
         Ok(app)
     }
 
@@ -1131,6 +1269,9 @@ impl FoliokeyApp {
         self.thumbnail_textures.clear();
         self.thumbnail_order.clear();
         self.pending_thumbnails.clear();
+        // Invalidate anything already queued in render_tx: the render worker
+        // drops messages whose `rev` no longer matches.
+        self.view_rev.fetch_add(1, Ordering::Relaxed);
     }
 
     fn set_zoom(&mut self, zoom: f32) {
@@ -1345,9 +1486,10 @@ impl FoliokeyApp {
         self.doc_path = Some(path.to_path_buf());
         self.doc_mtime = Self::file_mtime(path);
         self.last_reload_check = Instant::now();
-        // Rotation is a per-session view setting; a newly opened file starts
-        // upright. Reloads restore the previous angle explicitly.
-        self.rotation = 0;
+        self.rotation = saved
+            .as_ref()
+            .map(|d| normalize_rotation(d.rotation))
+            .unwrap_or(0);
         self.zoom = saved
             .as_ref()
             .map(|d| d.zoom as f32)
@@ -1375,6 +1517,9 @@ impl FoliokeyApp {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.reload_annotations()?;
+        if self.viewport.x > 0.0 {
+            self.fit_width();
+        }
         self.clamp_scroll();
         self.pending_password_path = None;
         self.status = format!("Opened {}", title);
@@ -1398,6 +1543,21 @@ impl FoliokeyApp {
 
     /// Reload when a LaTeX/ConTeXt/Typst build rewrites the open PDF, keeping
     /// the page position and the document's database identity.
+    fn fit_width(&mut self) {
+        if let Some(doc) = &self.doc {
+            let (page, _, _) = self.current_position();
+            let (w, _) = doc.page_size_rotated(page, self.rotation);
+            let group_w = self
+                .page_group_width
+                .get(page)
+                .copied()
+                .unwrap_or(w * self.zoom);
+            let group_pts = (group_w / self.zoom).max(1.0);
+            self.set_zoom(((self.viewport.x - 40.0) / group_pts).clamp(0.25, 8.0));
+            self.offset_x = 0.0;
+        }
+    }
+
     fn reload_document_if_changed(&mut self) {
         if self.last_reload_check.elapsed() < Duration::from_secs(1) {
             return;
@@ -1416,6 +1576,10 @@ impl FoliokeyApp {
         let (page, x, y) = self.current_position();
         let zoom = self.zoom;
         let rotation = self.rotation;
+        // Capture in unrotated PDF space before resetting `rotation`, and in
+        // absolute scroll position, then re-derive display coordinates after
+        // the rebuild so reloads keep the exact spot.
+        let (x_doc, y_doc) = self.document_point(page, x, y);
         if let Ok(sum) = checksum(&path) {
             let _ = self.db.refresh_checksum(&path, &sum);
         }
@@ -1425,7 +1589,8 @@ impl FoliokeyApp {
                 self.rotation = rotation;
                 self.rebuild_layout();
                 self.set_zoom(zoom);
-                self.scroll_to(page, x, y);
+                let (x_disp, y_disp) = self.display_point(page, x_doc, y_doc);
+                self.scroll_to(page, x_disp, y_disp);
                 self.clamp_scroll();
                 self.status = "document reloaded".to_string();
             }
@@ -1512,8 +1677,31 @@ impl FoliokeyApp {
         ctx.request_repaint();
     }
 
+    fn scroll_split(&mut self, dy: f32) {
+        if let Some(pane) = self.split_pane.as_mut() {
+            pane.offset_y = (pane.offset_y + dy).clamp(0.0, pane.total_height);
+        }
+        if self.sync_scroll {
+            self.offset_y = (self.offset_y + dy).max(0.0);
+            self.clamp_scroll();
+        }
+    }
+
     fn apply_held_movement(&mut self, cmd: Command, dt: f32) {
         let dt = dt.min(0.1);
+        if self.split_focused && self.split_pane.is_some() {
+            let dy = match cmd {
+                Command::ScrollDown => 900.0 * dt,
+                Command::ScrollUp => -900.0 * dt,
+                Command::ScreenDown => self.viewport.y * 5.5 * dt,
+                Command::ScreenUp => -self.viewport.y * 5.5 * dt,
+                Command::HalfPageDown => self.viewport.y * 3.0 * dt,
+                Command::HalfPageUp => -self.viewport.y * 3.0 * dt,
+                _ => return,
+            };
+            self.scroll_split(dy);
+            return;
+        }
         match cmd {
             Command::ScrollDown => self.offset_y += 900.0 * dt,
             Command::ScrollUp => self.offset_y -= 900.0 * dt,
@@ -1530,16 +1718,357 @@ impl FoliokeyApp {
 
     fn persist(&mut self) {
         if let (Some(id), Some(_)) = (self.doc_id, &self.doc) {
+            let (page, _, _) = self.current_position();
             if let Err(e) = self.db.save_position(
                 id,
                 self.zoom as f64,
                 self.offset_x as f64,
                 self.offset_y as f64,
                 self.page_layout.storage_name(),
+                page as i32,
+                self.rotation,
             ) {
                 log::warn!("could not save position: {e:#}");
             }
+            self.save_active_tab();
+            let session_tabs: Vec<crate::db::SessionTab> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    t.doc_path.as_ref().map(|p| crate::db::SessionTab {
+                        path: p.to_string_lossy().into_owned(),
+                        zoom: t.zoom as f64,
+                        offset_x: t.offset_x as f64,
+                        offset_y: t.offset_y as f64,
+                        page_layout: t.page_layout.storage_name().to_string(),
+                        rotation: t.rotation,
+                        active: i == self.active_tab,
+                    })
+                })
+                .collect();
+            let _ = self.db.save_session_tabs(&session_tabs);
             self.last_save = Instant::now();
+        }
+    }
+
+    // ---------------------------------------------------------------- tabs
+
+    fn tab_title(&self) -> String {
+        self.doc_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "New Tab".to_string())
+    }
+
+    fn save_active_tab(&mut self) {
+        let title = self.tab_title();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.doc_path = self.doc_path.clone();
+            tab.zoom = self.zoom;
+            tab.offset_x = self.offset_x;
+            tab.offset_y = self.offset_y;
+            tab.page_layout = self.page_layout;
+            tab.rotation = self.rotation;
+            tab.title = title;
+        }
+    }
+
+    fn load_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index).cloned() else {
+            return;
+        };
+        if let Some(path) = tab.doc_path {
+            if self.doc_path.as_ref() != Some(&path) {
+                match self.open_document(&path) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(e) => {
+                        self.status = format!("open failed: {e}");
+                        return;
+                    }
+                }
+            }
+            self.zoom = tab.zoom;
+            self.page_layout = tab.page_layout;
+            self.rotation = tab.rotation;
+            self.rebuild_layout();
+            self.offset_x = tab.offset_x;
+            self.offset_y = tab.offset_y;
+            self.clamp_scroll();
+        } else {
+            self.doc = None;
+            self.doc_id = None;
+            self.doc_path = None;
+            self.doc_mtime = None;
+            self.char_cache.clear();
+            self.page_tops.clear();
+            self.page_scaled_sizes.clear();
+            self.page_slot_x.clear();
+            self.page_group_width.clear();
+            self.page_row_height.clear();
+            self.total_doc_height = 0.0;
+            self.bookmarks.clear();
+            self.marks.clear();
+            self.highlights.clear();
+            self.selector = None;
+        }
+    }
+
+    fn switch_to_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() || index == self.active_tab {
+            return;
+        }
+        self.persist();
+        self.save_active_tab();
+        self.active_tab = index;
+        self.load_tab(index);
+    }
+
+    fn new_tab(&mut self) {
+        self.persist();
+        self.save_active_tab();
+        self.tabs.push(TabState::default());
+        self.active_tab = self.tabs.len() - 1;
+        self.load_tab(self.active_tab);
+        self.open_recent_selector();
+    }
+
+    fn close_tab(&mut self, quit: &mut bool) {
+        self.close_tab_at(self.active_tab, quit);
+    }
+
+    fn close_tab_at(&mut self, index: usize, quit: &mut bool) {
+        if self.tabs.len() <= 1 {
+            *quit = true;
+            return;
+        }
+        if index >= self.tabs.len() {
+            return;
+        }
+        if index == self.active_tab {
+            self.persist();
+            self.save_active_tab();
+        }
+        let removed = self.tabs.remove(index);
+        if removed.doc_path.is_some() {
+            self.closed_tabs.push(removed);
+            if self.closed_tabs.len() > 20 {
+                self.closed_tabs.remove(0);
+            }
+        }
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        } else if index == self.active_tab {
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+            self.load_tab(self.active_tab);
+        }
+    }
+
+    fn reopen_tab(&mut self) {
+        let Some(tab) = self.closed_tabs.pop() else {
+            self.status = "no closed tab to reopen".to_string();
+            return;
+        };
+        self.persist();
+        self.save_active_tab();
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.load_tab(self.active_tab);
+    }
+
+    fn prev_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let target = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+        self.switch_to_tab(target);
+    }
+
+    fn next_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let target = (self.active_tab + 1) % self.tabs.len();
+        self.switch_to_tab(target);
+    }
+
+    fn swap_tab_prev(&mut self) {
+        if self.tabs.len() <= 1 || self.active_tab == 0 {
+            return;
+        }
+        self.tabs.swap(self.active_tab, self.active_tab - 1);
+        self.active_tab -= 1;
+    }
+
+    fn swap_tab_next(&mut self) {
+        if self.tabs.len() <= 1 || self.active_tab + 1 >= self.tabs.len() {
+            return;
+        }
+        self.tabs.swap(self.active_tab, self.active_tab + 1);
+        self.active_tab += 1;
+    }
+
+    fn toggle_split(&mut self) {
+        if self.split_pane.is_some() {
+            self.split_pane = None;
+            self.split_focused = false;
+            if self.viewport.x > 0.0 {
+                self.fit_width();
+            }
+            self.status = "split closed".to_string();
+            return;
+        }
+        let target_path = if self.tabs.len() > 1 {
+            let other = (self.active_tab + 1) % self.tabs.len();
+            self.tabs[other]
+                .doc_path
+                .clone()
+                .or_else(|| self.doc_path.clone())
+        } else {
+            self.doc_path.clone()
+        };
+        let Some(path) = target_path else {
+            self.status = "open a document first".to_string();
+            return;
+        };
+        let half_w = (self.viewport.x * 0.5).max(200.0);
+        match SplitPane::open(&path, half_w) {
+            Ok(mut pane) => {
+                pane.offset_y = self.offset_y.min(pane.total_height);
+                self.status = format!("split: {}", pane.title);
+                self.split_pane = Some(pane);
+                if let Some(doc) = &self.doc {
+                    let (page, _, _) = self.current_position();
+                    let (w, _) = doc.page_size_rotated(page, self.rotation);
+                    let group_w = self
+                        .page_group_width
+                        .get(page)
+                        .copied()
+                        .unwrap_or(w * self.zoom);
+                    let group_pts = (group_w / self.zoom).max(1.0);
+                    self.set_zoom(((half_w - 24.0) / group_pts).clamp(0.25, 8.0));
+                    self.offset_x = 0.0;
+                }
+            }
+            Err(e) => self.status = format!("split failed: {e}"),
+        }
+    }
+
+    fn toggle_sync_scroll(&mut self) {
+        self.sync_scroll = !self.sync_scroll;
+        self.status = if self.sync_scroll {
+            "sync scroll: on".to_string()
+        } else {
+            "sync scroll: off".to_string()
+        };
+    }
+
+    fn draw_split_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut close_split = false;
+        let mut toggle_sync = false;
+        let mut delta_y = 0.0_f32;
+        let sync_on = self.sync_scroll;
+        let focused = self.split_focused;
+        let Some(pane) = self.split_pane.as_mut() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            let label = if focused {
+                format!("▶ {}", pane.title)
+            } else {
+                pane.title.clone()
+            };
+            ui.label(egui::RichText::new(label).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").clicked() {
+                    close_split = true;
+                }
+                let sync_label = if sync_on { "sync: on" } else { "sync: off" };
+                if ui.small_button(sync_label).clicked() {
+                    toggle_sync = true;
+                }
+            });
+        });
+        ui.separator();
+
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, egui::Sense::hover());
+        if response.hovered() {
+            let wheel_y = ctx.input(|i| i.smooth_scroll_delta.y);
+            if wheel_y.abs() > 0.0 {
+                delta_y = -wheel_y;
+                pane.offset_y = (pane.offset_y + delta_y).clamp(0.0, pane.total_height);
+            }
+        }
+
+        let ppp = ctx.pixels_per_point();
+        let render_scale = (pane.zoom * ppp).clamp(0.25, 4.0);
+        let scale_key = (render_scale * 100.0).round() as u32;
+        let painter = ui.painter_at(rect);
+        let view_top = pane.offset_y;
+        let view_bot = pane.offset_y + rect.height();
+
+        for p in 0..pane.doc.page_count {
+            let top = pane.page_tops[p];
+            let (pw, ph) = pane.page_sizes[p];
+            if top + ph < view_top || top > view_bot {
+                continue;
+            }
+            let x = rect.left() + ((rect.width() - pw) * 0.5).max(0.0);
+            let y = rect.top() + (top - view_top);
+            let page_rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(pw, ph));
+
+            let key = (p, scale_key);
+            if !pane.textures.contains_key(&key) {
+                if let Ok((rgba, w, h)) =
+                    pane.doc
+                        .render_rgba_with_rotation(p, render_scale, 0)
+                {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    let tex = ctx.load_texture(
+                        format!("split-{}-{p}-{scale_key}", pane.title),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    pane.textures.insert(key, tex);
+                }
+            }
+            if let Some(tex) = pane.textures.get(&key) {
+                painter.image(
+                    tex.id(),
+                    page_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+
+        if close_split {
+            self.split_pane = None;
+            self.split_focused = false;
+            self.status = "split closed".to_string();
+        } else if toggle_sync {
+            self.toggle_sync_scroll();
+        } else if delta_y.abs() > 0.0 && self.sync_scroll {
+            self.offset_y = (self.offset_y + delta_y).max(0.0);
+            self.clamp_scroll();
+        }
+        if focused {
+            let focus_color = egui::Color32::from_rgba_unmultiplied(245, 210, 75, 220);
+            ui.painter().rect_stroke(
+                ui.max_rect(),
+                2.0,
+                egui::Stroke::new(2.5, focus_color),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 
@@ -1581,6 +2110,13 @@ impl FoliokeyApp {
                     }
                     egui::Event::Text(text) => {
                         self.handle_text(text);
+                    }
+                    egui::Event::Copy => {
+                        if self.prompt.is_none() && !self.selection_text.trim().is_empty() {
+                            self.pending_yank = true;
+                            let words = self.selection_text.trim().split_whitespace().count();
+                            self.status = format!("copied {words} word(s) to clipboard");
+                        }
                     }
                     egui::Event::MouseWheel {
                         delta,
@@ -1638,16 +2174,26 @@ impl FoliokeyApp {
             self.suppress_next_text = false;
             return;
         }
-        if let Some(prompt) = &mut self.prompt {
-            if matches!(
-                prompt.kind,
-                PromptKind::SetMark | PromptKind::GotoMark | PromptKind::Highlight
-            ) {
-                if let Some(ch) = text.chars().next() {
-                    prompt.text.push(ch);
+        if self.prompt.is_some() {
+            let mut kind = PromptKind::Search;
+            let mut query = String::new();
+            if let Some(prompt) = &mut self.prompt {
+                kind = prompt.kind;
+                if matches!(
+                    prompt.kind,
+                    PromptKind::SetMark | PromptKind::GotoMark | PromptKind::Highlight
+                ) {
+                    if let Some(ch) = text.chars().next() {
+                        prompt.text.push(ch);
+                    }
+                } else {
+                    prompt.text.push_str(text);
                 }
-            } else {
-                prompt.text.push_str(text);
+                query = prompt.text.clone();
+            }
+            // Live search: update marks + count on the status bar as you type.
+            if kind == PromptKind::Search {
+                self.update_search_live(&query);
             }
             return;
         }
@@ -1706,8 +2252,15 @@ impl FoliokeyApp {
             match key {
                 Key::Escape => self.prompt = None,
                 Key::Backspace => {
+                    let mut query = None;
                     if let Some(p) = &mut self.prompt {
                         p.text.pop();
+                        if p.kind == PromptKind::Search {
+                            query = Some(p.text.clone());
+                        }
+                    }
+                    if let Some(query) = query {
+                        self.update_search_live(&query);
                     }
                 }
                 Key::Enter => self.submit_prompt(),
@@ -1726,27 +2279,47 @@ impl FoliokeyApp {
             let delete_key = match self.selector.as_ref().map(|s| s.kind) {
                 Some(SelectorKind::Highlights) => Some(Key::H),
                 Some(SelectorKind::Bookmarks) => Some(Key::B),
+                Some(SelectorKind::Recent) => Some(Key::D),
                 _ => None,
             };
             if let Some(delete_key) = delete_key {
                 if self.selector_delete_pending && key == delete_key {
-                    // Swallow the `h`/`b` character so it does not become part
-                    // of the selector filter when the row is deleted.
+                    // Swallow the `h`/`b`/`d` character so it does not become
+                    // part of the selector filter when the row is deleted.
                     self.suppress_next_text = true;
-                    if delete_key == Key::H {
-                        self.delete_selected_selector_highlight();
-                    } else {
-                        self.delete_selected_selector_bookmark();
+                    match delete_key {
+                        Key::H => self.delete_selected_selector_highlight(),
+                        Key::B => self.delete_selected_selector_bookmark(),
+                        Key::D => self.delete_selected_selector_recent(),
+                        _ => {}
                     }
                     return;
                 }
                 if key == Key::D {
                     self.selector_delete_pending = true;
-                    // Same for the leading `d` of `dh`/`db`.
+                    // Same for the leading `d` of `dh`/`db`/`dd`.
                     self.suppress_next_text = true;
                     return;
                 }
                 self.selector_delete_pending = false;
+            }
+            if self.selector.as_ref().map(|s| s.kind) == Some(SelectorKind::Highlights)
+                && key == Key::U
+                && self.keymap.pending().is_empty()
+            {
+                // `u` in `gh`/`gH` undoes the last annotation change; the list
+                // is rebuilt in `undo()`. Not shadowed inside selector filter.
+                self.suppress_next_text = true;
+                self.undo();
+                return;
+            }
+            if self.selector.as_ref().map(|s| s.kind) == Some(SelectorKind::Highlights)
+                && key == Key::E
+            {
+                // `e` in `gh` edits the note on the highlighted row.
+                self.edit_highlight_note();
+                self.suppress_next_text = true;
+                return;
             }
             match key {
                 Key::Escape => {
@@ -1808,12 +2381,17 @@ impl FoliokeyApp {
             }
         }
 
+        // `e` is handled by the keymap (`edit_highlight_note e`); the trie
+        // already disambiguates `e` from `ve`. No hardcoded `Key::E` here.
+
         match key {
             Key::Escape => {
                 self.keymap.reset();
                 self.count = 0;
                 self.clear_selection();
                 self.clear_held();
+                // `Esc` with no open prompt clears search marks.
+                self.search = SearchState::default();
             }
             _ => {
                 if let Some((cmd, n)) = self
@@ -1839,6 +2417,28 @@ impl FoliokeyApp {
     fn execute(&mut self, cmd: Command, n: usize, open_dialog: &mut bool, quit: &mut bool) {
         match cmd {
             Command::Quit => *quit = true,
+            Command::NewTab => self.new_tab(),
+            Command::CloseTab => self.close_tab(quit),
+            Command::ReopenTab => self.reopen_tab(),
+            Command::PrevTab => self.prev_tab(),
+            Command::NextTab => self.next_tab(),
+            Command::SwapTabPrev => self.swap_tab_prev(),
+            Command::SwapTabNext => self.swap_tab_next(),
+            Command::SwitchTab(idx) => self.switch_to_tab(idx),
+            Command::ToggleSplit => self.toggle_split(),
+            Command::ToggleSyncScroll => self.toggle_sync_scroll(),
+            Command::FocusLeftPane => {
+                if self.split_pane.is_some() {
+                    self.split_focused = false;
+                    self.status = "focus: left pane".to_string();
+                }
+            }
+            Command::FocusRightPane => {
+                if self.split_pane.is_some() {
+                    self.split_focused = true;
+                    self.status = "focus: right pane".to_string();
+                }
+            }
             Command::Help => self.show_help = !self.show_help,
             Command::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
@@ -1901,20 +2501,40 @@ impl FoliokeyApp {
                 self.clamp_scroll();
             }
             Command::HalfPageDown => {
-                self.offset_y += self.viewport.y * 0.45 * n as f32;
-                self.clamp_scroll();
+                let dy = self.viewport.y * 0.45 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::HalfPageUp => {
-                self.offset_y -= self.viewport.y * 0.45 * n as f32;
-                self.clamp_scroll();
+                let dy = -self.viewport.y * 0.45 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::ScrollDown => {
-                self.offset_y += 48.0 * n as f32;
-                self.clamp_scroll();
+                let dy = 48.0 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::ScrollUp => {
-                self.offset_y -= 48.0 * n as f32;
-                self.clamp_scroll();
+                let dy = -48.0 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::NextPage => {
                 let (p, _, _) = self.current_position();
@@ -1936,20 +2556,7 @@ impl FoliokeyApp {
             }
             Command::ZoomIn => self.set_zoom(self.zoom * 1.15_f32.powi(n as i32)),
             Command::ZoomOut => self.set_zoom(self.zoom / 1.15_f32.powi(n as i32)),
-            Command::FitWidth => {
-                if let Some(doc) = &self.doc {
-                    let (page, _, _) = self.current_position();
-                    let (w, _) = doc.page_size_rotated(page, self.rotation);
-                    let group_w = self
-                        .page_group_width
-                        .get(page)
-                        .copied()
-                        .unwrap_or(w * self.zoom);
-                    let group_pts = (group_w / self.zoom).max(1.0);
-                    self.set_zoom(((self.viewport.x - 40.0) / group_pts).clamp(0.25, 8.0));
-                    self.offset_x = 0.0;
-                }
-            }
+            Command::FitWidth => self.fit_width(),
             Command::FitWidthNoMargins => {
                 if let Some(doc) = &self.doc {
                     let (page, _, _) = self.current_position();
@@ -1977,10 +2584,15 @@ impl FoliokeyApp {
                         let visible_pts = (group_pts * content_w / full_w.max(1.0)).max(1.0);
                         let new_zoom = ((self.viewport.x - 40.0) / visible_pts).clamp(0.25, 8.0);
                         self.set_zoom(new_zoom);
-                        let group_w = self.page_group_width.get(page).copied().unwrap_or(0.0);
-                        let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
-                        let content_center = (x0 + x1) * 0.5;
-                        self.offset_x = group_w / 2.0 - slot - content_center * self.zoom;
+                        if self.page_layout == PageLayout::Single {
+                            let group_w = self.page_group_width.get(page).copied().unwrap_or(0.0);
+                            let slot = self.page_slot_x.get(page).copied().unwrap_or(0.0);
+                            let content_center = (x0 + x1) * 0.5;
+                            self.offset_x = group_w / 2.0 - slot - content_center * self.zoom;
+                        } else {
+                            // Dual-page: fit/center the whole row, not one page.
+                            self.offset_x = 0.0;
+                        }
                         self.clamp_scroll();
                     }
                 }
@@ -2117,6 +2729,7 @@ impl FoliokeyApp {
                 self.open_all_highlights_selector();
             }
             Command::DeleteHighlight => self.delete_selected_highlight(),
+            Command::EditHighlightNote => self.edit_highlight_note(),
             Command::Yank => {
                 let text = self.selection_text.trim();
                 if text.is_empty() {
@@ -2221,10 +2834,25 @@ impl FoliokeyApp {
                         let (page, x_disp, y_disp) = self.current_position();
                         let (x, y) = self.document_point(page, x_disp, y_disp);
                         let s = symbol.to_string();
+                        // Remember any previous mark so `u` restores it.
+                        let old = self
+                            .db
+                            .marks(id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|m| m.symbol == s);
                         match self.db.set_mark(id, &s, page as i32, x, y, self.zoom) {
                             Ok(_) => {
+                                let new = Mark {
+                                    symbol: s.clone(),
+                                    page: page as i32,
+                                    x,
+                                    y,
+                                    zoom: self.zoom,
+                                };
+                                self.record_undo(|doc_id| UndoOp::MarkSet(doc_id, old, new));
                                 self.reload_annotations().ok();
-                                self.status = format!("mark {s} set");
+                                self.status = format!("mark {s} set · u to undo");
                             }
                             Err(e) => self.status = format!("mark failed: {e}"),
                         }
@@ -2239,6 +2867,23 @@ impl FoliokeyApp {
             PromptKind::Highlight => {
                 let kind = text.chars().next().unwrap_or('a').to_ascii_lowercase();
                 self.add_highlight(kind);
+            }
+            PromptKind::HighlightNote => {
+                if let Some(id) = self.selected_highlight {
+                    match self.db.set_highlight_note(id, &text) {
+                        Ok(()) => {
+                            self.reload_annotations().ok();
+                            // Keep an open `gh`/`gH` in sync immediately.
+                            self.rebuild_open_highlight_selector();
+                            self.status = if text.is_empty() {
+                                "note cleared".to_string()
+                            } else {
+                                format!("note saved: {text}")
+                            };
+                        }
+                        Err(e) => self.status = format!("note failed: {e}"),
+                    }
+                }
             }
             PromptKind::Password => {
                 let Some(path) = self.pending_password_path.take() else {
@@ -2317,6 +2962,26 @@ impl FoliokeyApp {
             format!("jumped to global mark {symbol} · {}", record.title)
         };
         true
+    }
+
+    /// Update `search.hits` + status while typing `/`, without navigating.
+    fn update_search_live(&mut self, query: &str) {
+        if query.trim().is_empty() {
+            self.search = SearchState::default();
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let mut hits = doc.search(query, 256).unwrap_or_default();
+        if is_case_sensitive_query(query) {
+            hits.retain(|hit| search_text_matches(&hit.text, query));
+        }
+        let count = hits.len();
+        self.search = SearchState {
+            query: query.to_string(),
+            current: 0,
+            hits,
+        };
+        self.status = format!("{count} result(s) for '{query}'");
     }
 
     fn run_search(&mut self, query: &str) -> Result<()> {
@@ -2780,6 +3445,37 @@ impl FoliokeyApp {
         self.status = "highlight deleted · u to undo".to_string();
     }
 
+    /// Open a prompt to edit the note attached to the selected highlight. `e`
+    /// works on a selected highlight and on the row under the cursor in `gh`.
+    fn edit_highlight_note(&mut self) {
+        let id = self.selected_highlight.or_else(|| {
+            let sel = self.selector.as_ref()?;
+            if sel.kind != SelectorKind::Highlights {
+                return None;
+            }
+            let idx = *sel.order.get(sel.selected)?;
+            sel.items.get(idx)?.highlight_id
+        });
+        let Some(id) = id else {
+            self.status = "select a highlight first".to_string();
+            return;
+        };
+        self.selected_highlight = Some(id);
+        let note = self
+            .db
+            .highlight_by_id(id)
+            .ok()
+            .flatten()
+            .map(|h| h.note)
+            .unwrap_or_default();
+        self.suppress_next_text = true;
+        self.prompt = Some(Prompt {
+            kind: PromptKind::HighlightNote,
+            label: "note:",
+            text: note,
+        });
+    }
+
     /// Delete the highlight currently highlighted in the `gh` selector.
     fn delete_selected_selector_highlight(&mut self) {
         self.selector_delete_pending = false;
@@ -2864,6 +3560,34 @@ impl FoliokeyApp {
         }
         self.update_selector_filter();
         self.status = "bookmark deleted from list · u to undo · db again".to_string();
+    }
+
+    /// Remove the document under the cursor in `O` from Recent. The PDF on
+    /// disk is left untouched; cascade clears its marks/bookmarks/highlights.
+    fn delete_selected_selector_recent(&mut self) {
+        self.selector_delete_pending = false;
+        let (query, selected, path) = {
+            let Some(sel) = &self.selector else { return };
+            let Some(&index) = sel.order.get(sel.selected) else {
+                return;
+            };
+            let Some(path) = sel.items.get(index).and_then(|it| it.recent_path.clone()) else {
+                return;
+            };
+            (sel.query.clone(), sel.selected, path)
+        };
+        let path_s = path.to_string_lossy().to_string();
+        if let Err(e) = self.db.forget_document_path(&path_s) {
+            self.status = format!("remove failed: {e}");
+            return;
+        }
+        self.open_recent_selector();
+        if let Some(sel) = &mut self.selector {
+            sel.query = query;
+            sel.selected = selected;
+        }
+        self.update_selector_filter();
+        self.status = "removed from recent".to_string();
     }
 
     /// Delete a mark from the document that actually owns it, not from the
@@ -2965,6 +3689,15 @@ impl FoliokeyApp {
                     self.db.restore_mark(doc_id, mark)?;
                 }
             }
+            UndoOp::MarkSet(_, old, new) => {
+                if original {
+                    self.db.restore_mark(doc_id, new)?;
+                } else if let Some(old) = old {
+                    self.db.restore_mark(doc_id, old)?;
+                } else {
+                    self.db.delete_mark(doc_id, &new.symbol)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2987,6 +3720,7 @@ impl FoliokeyApp {
             Ok(()) => {
                 self.reload_annotations().ok();
                 self.selected_highlight = None;
+                self.rebuild_open_highlight_selector();
                 self.redo_stack.push(op);
                 self.status = "undo · <C-r> to redo".to_string();
             }
@@ -3010,6 +3744,7 @@ impl FoliokeyApp {
         match self.apply_annotation_op(&op, true) {
             Ok(()) => {
                 self.reload_annotations().ok();
+                self.rebuild_open_highlight_selector();
                 self.undo_stack.push(op);
                 self.status = "redo".to_string();
             }
@@ -3018,6 +3753,27 @@ impl FoliokeyApp {
                 self.status = format!("redo failed: {e}");
             }
         }
+    }
+
+    /// If `gh`/`gH` is open, rebuild its rows from current annotations.
+    fn rebuild_open_highlight_selector(&mut self) {
+        let Some((title, query, selected, kind)) = self.selector.as_ref().and_then(|sel| {
+            (sel.kind == SelectorKind::Highlights)
+                .then(|| (sel.title.clone(), sel.query.clone(), sel.selected, sel.kind))
+        }) else {
+            return;
+        };
+        let _ = kind;
+        if title == "All highlights" {
+            self.open_all_highlights_selector();
+        } else {
+            self.open_highlights_selector_with(query.clone(), selected);
+        }
+        if let Some(sel) = &mut self.selector {
+            sel.query = query;
+            sel.selected = selected;
+        }
+        self.update_selector_filter();
     }
 
     // -------------------------------------------------------------- export
@@ -3061,6 +3817,7 @@ impl FoliokeyApp {
                             "page_label": label(h.page),
                             "text": h.text,
                             "rects": h.rects,
+                            "note": h.note,
                         })
                     })
                     .collect();
@@ -3102,13 +3859,17 @@ impl FoliokeyApp {
                 }
                 out.push_str(&format!("\n## Highlights ({})\n", self.highlights.len()));
                 for h in &self.highlights {
-                    out.push_str(&format!(
+                    let mut entry = format!(
                         "\n### p. {} ({}) · type {}\n\n> {}\n",
                         h.page + 1,
                         label(h.page),
                         h.kind,
                         h.text.replace('\n', "\n> ")
-                    ));
+                    );
+                    if !h.note.is_empty() {
+                        entry.push_str(&format!("\n**Note:** {}\n", h.note));
+                    }
+                    out.push_str(&entry);
                 }
                 out.push_str(&format!("\n## Marks ({})\n\n", self.marks.len()));
                 for m in &self.marks {
@@ -3194,11 +3955,26 @@ impl FoliokeyApp {
         let mut items = Vec::new();
         if let Ok(recent) = self.db.recent(200) {
             for rec in recent {
+                // Never show files that have been deleted or moved.
+                if !Path::new(&rec.path).exists() {
+                    continue;
+                }
+                let page_count = rec.page_count.max(0);
+                let page = (rec.page + 1).clamp(1, page_count.max(1));
+                let sub = format!(
+                    "{} · p. {}/{} · {}",
+                    Self::time_ago(rec.last_access),
+                    page,
+                    page_count.max(1),
+                    rec.path
+                );
                 items.push(SelectorItem {
                     label: rec.title,
-                    sub: rec.path.clone(),
+                    sub,
                     action: SelectorAction::OpenDoc(PathBuf::from(&rec.path)),
                     bookmark: None,
+                    recent_path: Some(PathBuf::from(&rec.path)),
+                    highlight_id: None,
                 });
             }
         }
@@ -3223,6 +3999,8 @@ impl FoliokeyApp {
                 sub: format!("page {}", self.page_label(b.page as usize)),
                 action: SelectorAction::GotoBookmark(b.id),
                 bookmark: Some((self.doc_id.unwrap_or_default(), b.id)),
+                recent_path: None,
+                highlight_id: None,
             })
             .collect()
     }
@@ -3261,6 +4039,8 @@ impl FoliokeyApp {
                         symbol: mark.symbol.clone(),
                     },
                     bookmark: None,
+                    recent_path: None,
+                    highlight_id: None,
                 });
             }
         }
@@ -3307,15 +4087,27 @@ impl FoliokeyApp {
                 } else {
                     h.text.clone()
                 };
-                SelectorItem {
-                    label: preview,
-                    sub: format!(
+                let sub = if h.note.is_empty() {
+                    format!(
                         "page {} · type {}",
                         self.page_label(h.page as usize),
                         h.kind
-                    ),
+                    )
+                } else {
+                    format!(
+                        "page {} · type {} · note: {}",
+                        self.page_label(h.page as usize),
+                        h.kind,
+                        h.note
+                    )
+                };
+                SelectorItem {
+                    label: preview,
+                    sub,
                     action: SelectorAction::GotoHighlight(h.id),
                     bookmark: None,
+                    recent_path: None,
+                    highlight_id: Some(h.id),
                 }
             })
             .collect()
@@ -3348,6 +4140,8 @@ impl FoliokeyApp {
                     sub: format!("page {}", self.page_label(page)),
                     action: SelectorAction::GotoLocation(path.clone(), page, x, 0.0),
                     bookmark: None,
+                    recent_path: None,
+                    highlight_id: None,
                 });
             }
         }
@@ -3393,6 +4187,8 @@ impl FoliokeyApp {
                         b.y,
                     ),
                     bookmark: Some((doc.id, b.id)),
+                    recent_path: None,
+                    highlight_id: None,
                 });
             }
         }
@@ -3427,7 +4223,14 @@ impl FoliokeyApp {
                 };
                 items.push(SelectorItem {
                     label: preview,
-                    sub: format!("{} · page {page} · type {}", doc.title, h.kind),
+                    sub: if h.note.is_empty() {
+                        format!("{} · page {page} · type {}", doc.title, h.kind)
+                    } else {
+                        format!(
+                            "{} · page {page} · type {} · note: {}",
+                            doc.title, h.kind, h.note
+                        )
+                    },
                     action: SelectorAction::GotoLocation(
                         PathBuf::from(&doc.path),
                         h.page as usize,
@@ -3435,6 +4238,8 @@ impl FoliokeyApp {
                         top.max(0.0) - 40.0,
                     ),
                     bookmark: None,
+                    recent_path: None,
+                    highlight_id: Some(h.id),
                 });
             }
         }
@@ -3470,6 +4275,8 @@ impl FoliokeyApp {
                 sub: (*hint).to_string(),
                 action: SelectorAction::RunCommand(*cmd),
                 bookmark: None,
+                recent_path: None,
+                highlight_id: None,
             })
             .collect();
         self.selector = Some(Selector {
@@ -3700,6 +4507,56 @@ impl FoliokeyApp {
             self.save_annotations(format);
         }
 
+        if self.tabs.len() > 1 && !self.presentation {
+            let mut switch_target = None;
+            let mut close_target = None;
+            let mut open_new = false;
+            let tab_frame = egui::Frame::new()
+                .fill(self.status_bg())
+                .inner_margin(egui::Margin::symmetric(8, 4));
+            egui::Panel::top("foliokey-tab-bar")
+                .frame(tab_frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, tab) in self.tabs.iter().enumerate() {
+                            let active = i == self.active_tab;
+                            let title = if i == self.active_tab {
+                                self.tab_title()
+                            } else {
+                                tab.title.clone()
+                            };
+                            let label = format!("{}: {}", i + 1, title);
+                            let text = if active {
+                                egui::RichText::new(label).strong()
+                            } else {
+                                egui::RichText::new(label).weak()
+                            };
+                            let resp = ui.selectable_label(active, text);
+                            if resp.clicked() {
+                                switch_target = Some(i);
+                            }
+                            if resp.middle_clicked() {
+                                close_target = Some(i);
+                            }
+                            if ui.small_button("×").clicked() {
+                                close_target = Some(i);
+                            }
+                        }
+                        if ui.small_button("+").clicked() {
+                            open_new = true;
+                        }
+                    });
+                });
+            if let Some(i) = close_target {
+                let mut dummy_quit = false;
+                self.close_tab_at(i, &mut dummy_quit);
+            } else if let Some(i) = switch_target {
+                self.switch_to_tab(i);
+            } else if open_new {
+                self.new_tab();
+            }
+        }
+
         if self.show_sidebar && !self.presentation {
             let panel_frame = egui::Frame::new().fill(self.status_bg()).inner_margin(8.0);
             let response = egui::Panel::left("foliokey-side-pane")
@@ -3712,8 +4569,27 @@ impl FoliokeyApp {
         } else {
             self.sidebar_rect = None;
         }
+        if self.split_pane.is_some() && !self.presentation {
+            let half_w = (ui.available_width() * 0.5).max(240.0);
+            let split_frame = egui::Frame::new().fill(self.status_bg()).inner_margin(4.0);
+            egui::Panel::right("foliokey-split-pane")
+                .default_size(half_w)
+                .min_size(200.0)
+                .frame(split_frame)
+                .show(ui, |ui| self.draw_split_pane(ui, &ctx));
+        }
+
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
+            if self.split_pane.is_some() && !self.split_focused && !self.presentation {
+                let focus_color = egui::Color32::from_rgba_unmultiplied(245, 210, 75, 220);
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(2.5, focus_color),
+                    egui::StrokeKind::Inside,
+                );
+            }
             self.viewport = rect.size();
             if self.pending_fit_page {
                 self.pending_fit_page = false;
@@ -3810,6 +4686,7 @@ impl FoliokeyApp {
             scale,
             rotation: self.rotation,
             dark_mode: self.dark_mode,
+            rev: self.view_rev.load(Ordering::Relaxed),
             ctx: ctx.clone(),
         });
     }
@@ -3844,6 +4721,7 @@ impl FoliokeyApp {
             scale,
             rotation: self.rotation,
             dark_mode: self.dark_mode,
+            rev: self.view_rev.load(Ordering::Relaxed),
             ctx: ctx.clone(),
         });
     }
@@ -3978,6 +4856,25 @@ impl FoliokeyApp {
                     }
                 }
             });
+    }
+
+    fn time_ago(unix_secs: i64) -> String {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let d = (now - unix_secs).max(0);
+        if d < 5 {
+            "just now".to_string()
+        } else if d < 60 {
+            format!("{d}s ago")
+        } else if d < 3600 {
+            format!("{}m ago", d / 60)
+        } else if d < 86400 {
+            format!("{}h ago", d / 3600)
+        } else {
+            format!("{}d ago", d / 86400)
+        }
     }
 
     // ---------------------------------------------------------------- scrollbar
@@ -4511,9 +5408,11 @@ impl FoliokeyApp {
         let order = sel.order.clone();
         let selected = sel.selected;
         let hint = if sel.kind == SelectorKind::Highlights {
-            "Enter: jump · dh: delete selected"
+            "Enter: jump · dh: delete · e: edit note"
         } else if sel.kind == SelectorKind::Bookmarks {
             "Enter: jump · db: delete selected"
+        } else if sel.kind == SelectorKind::Recent {
+            "Enter: open · dd: remove from recent"
         } else if sel.delete_mode {
             "Enter: delete selected · Esc: close"
         } else {
@@ -4684,7 +5583,7 @@ impl FoliokeyApp {
                     "<f8>/<f11>    dark mode / fullscreen",
                     "<S-v>         cycle page layout",
                     "vs / ve / vo  single / even-left / odd-left dual page",
-                    "o / O         open file / recent documents",
+                    "o / O         open file / recent (O: dd removes recent row)",
                     "<C-p>         print dialog",
                     "<C-s>         save a copy of this PDF",
                     "i             document info (path, size, MD5)",
@@ -4693,6 +5592,8 @@ impl FoliokeyApp {
                     "db            delete closest bookmark, or selected row in gb/gB",
                     "h<a-z>        label the selected text as a highlight",
                     "gh / gH / dh  list here / list all / delete",
+                    "e             edit note on selected highlight",
+                    "Esc           clear selection + search marks",
                     "y             copy selected text",
                     "u / <C-z>     undo annotation change",
                     "<C-r>/<C-y>   redo annotation change",

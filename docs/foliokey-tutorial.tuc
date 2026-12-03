@@ -223,10 +223,10 @@ utilitydata.structures.counters.collected={
   { 0 },
  },
  ["realpage"]={
-  { 6 },
+  { 7 },
  },
  ["subpage"]={
-  { 6 },
+  { 7 },
  },
  ["table"]={
   { 0, 0 },
@@ -235,7 +235,7 @@ utilitydata.structures.counters.collected={
   { 0 },
  },
  ["userpage"]={
-  { 6 },
+  { 7 },
  },
 }
 
@@ -416,7 +416,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=13,
-   ["realpage"]=5,
+   ["realpage"]=6,
    ["section"]=12,
   },
   ["titledata"]={
@@ -430,7 +430,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=14,
-   ["realpage"]=6,
+   ["realpage"]=7,
    ["section"]=13,
   },
   ["titledata"]={
@@ -482,6 +482,13 @@ utilitydata.structures.pages.collected={
  {
   ["block"]="bodypart",
   ["number"]=6,
+  ["numberdata"]=31,
+  ["prefixdata"]=32,
+  ["state"]="start",
+ },
+ {
+  ["block"]="bodypart",
+  ["number"]=7,
   ["numberdata"]=31,
   ["prefixdata"]=32,
   ["state"]="start",

@@ -8,7 +8,7 @@ on:
       tag:
         description: "Release tag to attach assets to"
         required: true
-        default: "v0.2.0"
+        default: "v0.3.0"
 
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
@@ -256,7 +256,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: foliokey 0.2.0
+          name: foliokey ${{ env.RELEASE_TAG }}
           body_path: RELEASE_NOTES.md
           files: dist/*
         env:
