@@ -586,6 +586,31 @@ struct HistoryEntry {
     rotation: u16,
 }
 
+#[derive(Clone, Debug)]
+struct TabState {
+    doc_path: Option<PathBuf>,
+    zoom: f32,
+    offset_x: f32,
+    offset_y: f32,
+    page_layout: PageLayout,
+    rotation: u16,
+    title: String,
+}
+
+impl Default for TabState {
+    fn default() -> Self {
+        Self {
+            doc_path: None,
+            zoom: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            page_layout: PageLayout::Single,
+            rotation: 0,
+            title: "New Tab".to_string(),
+        }
+    }
+}
+
 pub struct FoliokeyApp {
     keymap: Keymap,
     db: Db,
@@ -686,6 +711,8 @@ pub struct FoliokeyApp {
     history: Vec<HistoryEntry>,
     history_index: usize,
     last_save: Instant,
+    tabs: Vec<TabState>,
+    active_tab: usize,
 }
 
 impl FoliokeyApp {
@@ -772,6 +799,8 @@ impl FoliokeyApp {
             history: Vec::new(),
             history_index: 0,
             last_save: Instant::now(),
+            tabs: vec![TabState::default()],
+            active_tab: 0,
         };
         if let Some(path) = initial_file {
             match app.open_document(&path) {
@@ -790,6 +819,7 @@ impl FoliokeyApp {
                 app.status = format!("Restored {}", recent.title);
             }
         }
+        app.save_active_tab();
         Ok(app)
     }
 
@@ -1582,6 +1612,135 @@ impl FoliokeyApp {
         }
     }
 
+    // ---------------------------------------------------------------- tabs
+
+    fn tab_title(&self) -> String {
+        self.doc_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "New Tab".to_string())
+    }
+
+    fn save_active_tab(&mut self) {
+        let title = self.tab_title();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.doc_path = self.doc_path.clone();
+            tab.zoom = self.zoom;
+            tab.offset_x = self.offset_x;
+            tab.offset_y = self.offset_y;
+            tab.page_layout = self.page_layout;
+            tab.rotation = self.rotation;
+            tab.title = title;
+        }
+    }
+
+    fn load_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index).cloned() else {
+            return;
+        };
+        if let Some(path) = tab.doc_path {
+            if self.doc_path.as_ref() != Some(&path) {
+                match self.open_document(&path) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(e) => {
+                        self.status = format!("open failed: {e}");
+                        return;
+                    }
+                }
+            }
+            self.zoom = tab.zoom;
+            self.page_layout = tab.page_layout;
+            self.rotation = tab.rotation;
+            self.rebuild_layout();
+            self.offset_x = tab.offset_x;
+            self.offset_y = tab.offset_y;
+            self.clamp_scroll();
+        } else {
+            self.doc = None;
+            self.doc_id = None;
+            self.doc_path = None;
+            self.doc_mtime = None;
+            self.char_cache.clear();
+            self.page_tops.clear();
+            self.page_scaled_sizes.clear();
+            self.page_slot_x.clear();
+            self.page_group_width.clear();
+            self.page_row_height.clear();
+            self.total_doc_height = 0.0;
+            self.bookmarks.clear();
+            self.marks.clear();
+            self.highlights.clear();
+            self.selector = None;
+        }
+    }
+
+    fn switch_to_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() || index == self.active_tab {
+            return;
+        }
+        self.persist();
+        self.save_active_tab();
+        self.active_tab = index;
+        self.load_tab(index);
+    }
+
+    fn new_tab(&mut self) {
+        self.persist();
+        self.save_active_tab();
+        self.tabs.push(TabState::default());
+        self.active_tab = self.tabs.len() - 1;
+        self.load_tab(self.active_tab);
+        self.open_recent_selector();
+    }
+
+    fn close_tab(&mut self, quit: &mut bool) {
+        if self.tabs.len() <= 1 {
+            *quit = true;
+            return;
+        }
+        self.persist();
+        self.tabs.remove(self.active_tab);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.load_tab(self.active_tab);
+    }
+
+    fn prev_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let target = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+        self.switch_to_tab(target);
+    }
+
+    fn next_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let target = (self.active_tab + 1) % self.tabs.len();
+        self.switch_to_tab(target);
+    }
+
+    fn swap_tab_prev(&mut self) {
+        if self.tabs.len() <= 1 || self.active_tab == 0 {
+            return;
+        }
+        self.tabs.swap(self.active_tab, self.active_tab - 1);
+        self.active_tab -= 1;
+    }
+
+    fn swap_tab_next(&mut self) {
+        if self.tabs.len() <= 1 || self.active_tab + 1 >= self.tabs.len() {
+            return;
+        }
+        self.tabs.swap(self.active_tab, self.active_tab + 1);
+        self.active_tab += 1;
+    }
+
     // ---------------------------------------------------------------- input
 
     fn handle_events(&mut self, ctx: &egui::Context) {
@@ -1920,6 +2079,13 @@ impl FoliokeyApp {
     fn execute(&mut self, cmd: Command, n: usize, open_dialog: &mut bool, quit: &mut bool) {
         match cmd {
             Command::Quit => *quit = true,
+            Command::NewTab => self.new_tab(),
+            Command::CloseTab => self.close_tab(quit),
+            Command::PrevTab => self.prev_tab(),
+            Command::NextTab => self.next_tab(),
+            Command::SwapTabPrev => self.swap_tab_prev(),
+            Command::SwapTabNext => self.swap_tab_next(),
+            Command::SwitchTab(idx) => self.switch_to_tab(idx),
             Command::Help => self.show_help = !self.show_help,
             Command::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
@@ -3979,6 +4145,45 @@ impl FoliokeyApp {
         }
         if let Some(format) = self.pending_export.take() {
             self.save_annotations(format);
+        }
+
+        if self.tabs.len() > 1 && !self.presentation {
+            let mut switch_target = None;
+            let mut open_new = false;
+            let tab_frame = egui::Frame::new()
+                .fill(self.status_bg())
+                .inner_margin(egui::Margin::symmetric(8, 4));
+            egui::Panel::top("foliokey-tab-bar")
+                .frame(tab_frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, tab) in self.tabs.iter().enumerate() {
+                            let active = i == self.active_tab;
+                            let title = if i == self.active_tab {
+                                self.tab_title()
+                            } else {
+                                tab.title.clone()
+                            };
+                            let label = format!("{}: {}", i + 1, title);
+                            let text = if active {
+                                egui::RichText::new(label).strong()
+                            } else {
+                                egui::RichText::new(label).weak()
+                            };
+                            if ui.selectable_label(active, text).clicked() {
+                                switch_target = Some(i);
+                            }
+                        }
+                        if ui.small_button("+").clicked() {
+                            open_new = true;
+                        }
+                    });
+                });
+            if let Some(i) = switch_target {
+                self.switch_to_tab(i);
+            } else if open_new {
+                self.new_tab();
+            }
         }
 
         if self.show_sidebar && !self.presentation {

@@ -179,6 +179,14 @@ pub enum Command {
     ExportAnnotationsMarkdown,
     CommandPalette,
     ToggleSidebar,
+    NewTab,
+    CloseTab,
+    PrevTab,
+    NextTab,
+    SwapTabPrev,
+    SwapTabNext,
+    /// Switch to 0-based tab index (`tab_1` .. `tab_9`).
+    SwitchTab(usize),
     Help,
     Quit,
 }
@@ -254,6 +262,21 @@ impl Command {
             "export_annotations_markdown" => Self::ExportAnnotationsMarkdown,
             "command_palette" => Self::CommandPalette,
             "toggle_sidebar" => Self::ToggleSidebar,
+            "new_tab" => Self::NewTab,
+            "close_tab" => Self::CloseTab,
+            "prev_tab" => Self::PrevTab,
+            "next_tab" => Self::NextTab,
+            "swap_tab_prev" => Self::SwapTabPrev,
+            "swap_tab_next" => Self::SwapTabNext,
+            "tab_1" => Self::SwitchTab(0),
+            "tab_2" => Self::SwitchTab(1),
+            "tab_3" => Self::SwitchTab(2),
+            "tab_4" => Self::SwitchTab(3),
+            "tab_5" => Self::SwitchTab(4),
+            "tab_6" => Self::SwitchTab(5),
+            "tab_7" => Self::SwitchTab(6),
+            "tab_8" => Self::SwitchTab(7),
+            "tab_9" => Self::SwitchTab(8),
             "help" => Self::Help,
             "quit" => Self::Quit,
             _ => return None,
@@ -656,5 +679,36 @@ mod tests {
             map.handle(stroke(Key::I, false, false), 0),
             Some((Command::DocumentInfo, 1))
         );
+    }
+
+    #[test]
+    fn parses_tab_bindings() {
+        let mut map = Keymap::parse(include_str!("../config/keys.config"));
+        assert_eq!(
+            map.handle(stroke(Key::T, true, false), 0),
+            Some((Command::NewTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::C, true, false), 0),
+            Some((Command::CloseTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::OpenBracket, false, false), 0),
+            Some((Command::PrevTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::CloseBracket, false, false), 0),
+            Some((Command::NextTab, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::OpenCurlyBracket, false, false), 0),
+            Some((Command::SwapTabPrev, 1))
+        );
+        assert_eq!(
+            map.handle(stroke(Key::CloseCurlyBracket, false, false), 0),
+            Some((Command::SwapTabNext, 1))
+        );
+        let alt1 = Stroke::parse_token("<A-1>").unwrap();
+        assert_eq!(map.handle(alt1, 0), Some((Command::SwitchTab(0), 1)));
     }
 }
