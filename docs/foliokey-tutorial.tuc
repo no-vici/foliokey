@@ -205,7 +205,7 @@ utilitydata.structures.counters.collected={
   { 0, 0 },
  },
  ["itemgroup:itemize"]={
-  { 0, 0, 14, 4, 4, 4, 5, 4, 4, 7, 2 },
+  { 0, 0, 2, 14, 4, 4, 4, 5, 4, 4, 7, 2 },
  },
  ["itemgroup:itemize:note"]={
   { 0, 0 },
@@ -223,10 +223,10 @@ utilitydata.structures.counters.collected={
   { 0 },
  },
  ["realpage"]={
-  { 7 },
+  { 8 },
  },
  ["subpage"]={
-  { 7 },
+  { 8 },
  },
  ["table"]={
   { 0, 0 },
@@ -235,7 +235,7 @@ utilitydata.structures.counters.collected={
   { 0 },
  },
  ["userpage"]={
-  { 7 },
+  { 8 },
  },
 }
 
@@ -346,7 +346,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=8,
-   ["realpage"]=3,
+   ["realpage"]=4,
    ["section"]=7,
   },
   ["titledata"]={
@@ -388,7 +388,7 @@ utilitydata.structures.lists.collected={
   ["references"]={
    ["block"]="bodypart",
    ["internal"]=11,
-   ["realpage"]=4,
+   ["realpage"]=5,
    ["section"]=10,
   },
   ["titledata"]={
@@ -493,6 +493,13 @@ utilitydata.structures.pages.collected={
   ["prefixdata"]=32,
   ["state"]="start",
  },
+ {
+  ["block"]="bodypart",
+  ["number"]=8,
+  ["numberdata"]=31,
+  ["prefixdata"]=32,
+  ["state"]="start",
+ },
 }
 
 if not utilitydata.structures then utilitydata.structures = { } end
@@ -524,6 +531,9 @@ if not utilitydata.structures.itemgroups then utilitydata.structures.itemgroups 
 
 utilitydata.structures.itemgroups.collected={
  ["itemize"]={
+  {
+   { 2, 0 },
+  },
   {
    { 14, 0 },
   },
