@@ -99,11 +99,11 @@ A Sioyek-style tutorial lives in `docs/foliokey-tutorial.pdf`; its keycaps use S
 
 ## Downloads
 
-The [latest release](https://github.com/no-vici/foliokey/releases/tag/v0.3.0) ships packages built by GitHub Actions:
+The [latest release](https://github.com/no-vici/foliokey/releases/tag/v0.4.0) ships packages built by GitHub Actions:
 
-- `foliokey-0.3.0-1-x86_64.pkg.tar.zst` — Arch package for `sudo pacman -U`
-- `foliokey-0.3.0-linux-x86_64.tar.gz`
-- `foliokey-0.3.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
+- `foliokey-0.4.0-1-x86_64.pkg.tar.zst` — Arch package for `sudo pacman -U`
+- `foliokey-0.4.0-linux-x86_64.tar.gz`
+- `foliokey-0.4.0-macos-universal.dmg` — one universal app for Intel and Apple Silicon
 
 The macOS DMG contains `foliokey.app` with a `lipo`-merged binary that runs on both Intel Macs (including Mac Pro 2019) and Apple Silicon. Open the DMG and drag `foliokey.app` to Applications. Configs, README, tutorial PDF and icon are bundled inside the app; the default config files are copied to `~/.config/foliokey/` on first run. The Linux tarball contains the binary, default configs, README, tutorial PDF, SVG icon and an `install.sh` that installs everything under `~/.local/` and registers the desktop entry.
 
