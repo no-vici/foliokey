@@ -5499,6 +5499,21 @@ impl FoliokeyApp {
             .as_ref()
             .and_then(|p| checksum(p).ok())
             .unwrap_or_default();
+        let file_size = self
+            .doc_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| {
+                let bytes = m.len();
+                if bytes >= 1024 * 1024 {
+                    format!("{:.2} MB ({bytes} bytes)", bytes as f64 / (1024.0 * 1024.0))
+                } else if bytes >= 1024 {
+                    format!("{:.1} KB ({bytes} bytes)", bytes as f64 / 1024.0)
+                } else {
+                    format!("{bytes} bytes")
+                }
+            })
+            .unwrap_or_default();
         let encryption = if metadata.encryption.is_empty() {
             "none".to_string()
         } else {
@@ -5525,6 +5540,8 @@ impl FoliokeyApp {
                         };
                         row("File", title);
                         row("Path", path);
+                        row("File size", file_size);
+                        row("Format", metadata.format);
                         row("Pages", page_count.to_string());
                         row(
                             "Page size",
@@ -5542,8 +5559,11 @@ impl FoliokeyApp {
                         row("PDF title", metadata.title);
                         row("Author", metadata.author);
                         row("Subject", metadata.subject);
+                        row("Keywords", metadata.keywords);
                         row("Producer", metadata.producer);
                         row("Creator", metadata.creator);
+                        row("Created", metadata.creation_date);
+                        row("Modified", metadata.modification_date);
                     });
                 ui.separator();
                 if ui.button("Close").clicked() {

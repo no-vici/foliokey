@@ -205,11 +205,15 @@ impl LinkHit {
 /// so the UI never has to hold a MuPDF handle.
 #[derive(Clone, Debug, Default)]
 pub struct PdfMetadata {
+    pub format: String,
     pub title: String,
     pub author: String,
     pub subject: String,
+    pub keywords: String,
     pub producer: String,
     pub creator: String,
+    pub creation_date: String,
+    pub modification_date: String,
     pub encryption: String,
 }
 
@@ -277,11 +281,15 @@ impl PdfDocument {
     pub fn metadata(&self) -> PdfMetadata {
         let get = |name: MetadataName| self.inner.metadata(name).unwrap_or_default();
         PdfMetadata {
+            format: get(MetadataName::Format),
             title: get(MetadataName::Title),
             author: get(MetadataName::Author),
             subject: get(MetadataName::Subject),
+            keywords: get(MetadataName::Keywords),
             producer: get(MetadataName::Producer),
             creator: get(MetadataName::Creator),
+            creation_date: get(MetadataName::CreationDate),
+            modification_date: get(MetadataName::ModDate),
             encryption: get(MetadataName::Encryption),
         }
     }
