@@ -14,7 +14,17 @@
 \setuphead[title][align=middle]
 \setupitemize[each][indentnext=no]
 
+\setupinteraction[
+  state=start,
+  title={Foliokey Tutorial},
+  subtitle={A keyboard-first PDF reader for people who like Sioyek's muscle memory (Version 0.4.0)},
+  author={Foliokey Contributors},
+  subject={User manual and keyboard shortcut reference for the Foliokey PDF reader},
+  keyword={Foliokey, PDF reader, Sioyek, Rust, egui, keyboard shortcuts, tutorial},
+]
 
+\placebookmarks[section,subsection]
+\setupinteractionscreen[option=bookmark]
 
 % Keycaps follow Sioyek's own TikZ macro. Needs ConTeXt's TikZ module (PGF).
 \usemodule[tikz]
@@ -75,7 +85,7 @@
   \blank[small]
 
   \it{A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
-  Version 0.3.0}
+  Version 0.4.0}
 \stopalignment
 
 \blank[big]
@@ -274,6 +284,8 @@ intentionally used for vim-like scrolling instead of moving a visual mark.
   \NC \keycombo{Ctrl+\letterbackslash} \NC Toggle SplitView \NC\AR
   \NC \keystroke{:} \NC Command palette \NC\AR
   \NC \keystroke{?} \NC Help \NC\AR
+  \NC \keystroke{i} \NC Document info (metadata, size, MD5) \NC\AR
+  \NC \keystroke{a} \NC About \NC\AR
   \NC \keystroke{q} / \keycombo{Ctrl+q} \NC Quit \NC\AR
 \stoptable
 

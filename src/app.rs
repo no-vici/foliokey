@@ -126,6 +126,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         Command::DocumentInfo,
     ),
     (
+        "about",
+        "a · about foliokey, version and repository",
+        Command::About,
+    ),
+    (
         "open_keys_config",
         "palette only · edit keys.config",
         Command::OpenKeysConfig,
@@ -740,6 +745,7 @@ pub struct FoliokeyApp {
     status: String,
     show_help: bool,
     show_document_info: bool,
+    show_about: bool,
     pending_save_copy: bool,
     show_sidebar: bool,
     sidebar_mode: SidebarMode,
@@ -834,6 +840,7 @@ impl FoliokeyApp {
             status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
             show_help: false,
             show_document_info: false,
+            show_about: false,
             pending_save_copy: false,
             show_sidebar: false,
             sidebar_mode: SidebarMode::Thumbnails,
@@ -2230,6 +2237,14 @@ impl FoliokeyApp {
             }
             return;
         }
+        if self.show_about {
+            self.clear_held();
+            if key == Key::Escape || key == Key::A {
+                self.show_about = false;
+                self.suppress_next_text = true;
+            }
+            return;
+        }
 
         if self.presentation {
             self.clear_held();
@@ -2465,6 +2480,10 @@ impl FoliokeyApp {
             Command::DocumentInfo => {
                 self.suppress_next_text = true;
                 self.show_document_info = !self.show_document_info;
+            }
+            Command::About => {
+                self.suppress_next_text = true;
+                self.show_about = !self.show_about;
             }
             Command::GotoBeginning => {
                 if n > 1 {
@@ -4654,6 +4673,7 @@ impl FoliokeyApp {
         self.draw_help(&ctx);
         self.draw_print_dialog(&ctx);
         self.draw_document_info(&ctx);
+        self.draw_about(&ctx);
         if self.last_save.elapsed().as_secs() > 5 {
             self.persist();
         }
@@ -5572,6 +5592,40 @@ impl FoliokeyApp {
             });
         if !open || close {
             self.show_document_info = false;
+        }
+    }
+
+    fn draw_about(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("About foliokey")
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .default_size(Vec2::new(420.0, 220.0))
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.heading(format!("foliokey v{}", env!("CARGO_PKG_VERSION")));
+                ui.add_space(4.0);
+                ui.label(env!("CARGO_PKG_DESCRIPTION"));
+                ui.add_space(8.0);
+                ui.label(format!("License: {}", env!("CARGO_PKG_LICENSE")));
+                ui.horizontal(|ui| {
+                    ui.label("GitHub:");
+                    let repo = env!("CARGO_PKG_REPOSITORY");
+                    ui.hyperlink_to(repo, repo);
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.show_about = false;
         }
     }
 
