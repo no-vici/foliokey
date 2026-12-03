@@ -190,6 +190,8 @@ pub enum Command {
     SwitchTab(usize),
     ToggleSplit,
     ToggleSyncScroll,
+    FocusLeftPane,
+    FocusRightPane,
     Help,
     Quit,
 }
@@ -283,6 +285,8 @@ impl Command {
             "tab_9" => Self::SwitchTab(8),
             "toggle_split" => Self::ToggleSplit,
             "toggle_sync_scroll" => Self::ToggleSyncScroll,
+            "focus_left_pane" => Self::FocusLeftPane,
+            "focus_right_pane" => Self::FocusRightPane,
             "help" => Self::Help,
             "quit" => Self::Quit,
             _ => return None,

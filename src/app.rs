@@ -613,7 +613,6 @@ impl Default for TabState {
 
 struct SplitPane {
     doc: PdfDocument,
-    path: PathBuf,
     title: String,
     zoom: f32,
     offset_y: f32,
@@ -629,7 +628,6 @@ impl SplitPane {
         let title = title_from_path(path);
         let mut pane = Self {
             doc,
-            path: path.to_path_buf(),
             title,
             zoom: 1.0,
             offset_y: 0.0,
@@ -767,6 +765,7 @@ pub struct FoliokeyApp {
     closed_tabs: Vec<TabState>,
     split_pane: Option<SplitPane>,
     sync_scroll: bool,
+    split_focused: bool,
 }
 
 impl FoliokeyApp {
@@ -858,6 +857,7 @@ impl FoliokeyApp {
             closed_tabs: Vec::new(),
             split_pane: None,
             sync_scroll: true,
+            split_focused: false,
         };
         if let Some(path) = initial_file {
             match app.open_document(&path) {
@@ -1677,8 +1677,31 @@ impl FoliokeyApp {
         ctx.request_repaint();
     }
 
+    fn scroll_split(&mut self, dy: f32) {
+        if let Some(pane) = self.split_pane.as_mut() {
+            pane.offset_y = (pane.offset_y + dy).clamp(0.0, pane.total_height);
+        }
+        if self.sync_scroll {
+            self.offset_y = (self.offset_y + dy).max(0.0);
+            self.clamp_scroll();
+        }
+    }
+
     fn apply_held_movement(&mut self, cmd: Command, dt: f32) {
         let dt = dt.min(0.1);
+        if self.split_focused && self.split_pane.is_some() {
+            let dy = match cmd {
+                Command::ScrollDown => 900.0 * dt,
+                Command::ScrollUp => -900.0 * dt,
+                Command::ScreenDown => self.viewport.y * 5.5 * dt,
+                Command::ScreenUp => -self.viewport.y * 5.5 * dt,
+                Command::HalfPageDown => self.viewport.y * 3.0 * dt,
+                Command::HalfPageUp => -self.viewport.y * 3.0 * dt,
+                _ => return,
+            };
+            self.scroll_split(dy);
+            return;
+        }
         match cmd {
             Command::ScrollDown => self.offset_y += 900.0 * dt,
             Command::ScrollUp => self.offset_y -= 900.0 * dt,
@@ -1893,6 +1916,10 @@ impl FoliokeyApp {
     fn toggle_split(&mut self) {
         if self.split_pane.is_some() {
             self.split_pane = None;
+            self.split_focused = false;
+            if self.viewport.x > 0.0 {
+                self.fit_width();
+            }
             self.status = "split closed".to_string();
             return;
         }
@@ -1915,6 +1942,18 @@ impl FoliokeyApp {
                 pane.offset_y = self.offset_y.min(pane.total_height);
                 self.status = format!("split: {}", pane.title);
                 self.split_pane = Some(pane);
+                if let Some(doc) = &self.doc {
+                    let (page, _, _) = self.current_position();
+                    let (w, _) = doc.page_size_rotated(page, self.rotation);
+                    let group_w = self
+                        .page_group_width
+                        .get(page)
+                        .copied()
+                        .unwrap_or(w * self.zoom);
+                    let group_pts = (group_w / self.zoom).max(1.0);
+                    self.set_zoom(((half_w - 24.0) / group_pts).clamp(0.25, 8.0));
+                    self.offset_x = 0.0;
+                }
             }
             Err(e) => self.status = format!("split failed: {e}"),
         }
@@ -1933,13 +1972,18 @@ impl FoliokeyApp {
         let mut close_split = false;
         let mut toggle_sync = false;
         let mut delta_y = 0.0_f32;
-        let dark_mode = self.dark_mode;
         let sync_on = self.sync_scroll;
+        let focused = self.split_focused;
         let Some(pane) = self.split_pane.as_mut() else {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&pane.title).strong());
+            let label = if focused {
+                format!("▶ {}", pane.title)
+            } else {
+                pane.title.clone()
+            };
+            ui.label(egui::RichText::new(label).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").clicked() {
                     close_split = true;
@@ -2009,12 +2053,22 @@ impl FoliokeyApp {
 
         if close_split {
             self.split_pane = None;
+            self.split_focused = false;
             self.status = "split closed".to_string();
         } else if toggle_sync {
             self.toggle_sync_scroll();
         } else if delta_y.abs() > 0.0 && self.sync_scroll {
             self.offset_y = (self.offset_y + delta_y).max(0.0);
             self.clamp_scroll();
+        }
+        if focused {
+            let focus_color = egui::Color32::from_rgba_unmultiplied(245, 210, 75, 220);
+            ui.painter().rect_stroke(
+                ui.max_rect(),
+                2.0,
+                egui::Stroke::new(2.5, focus_color),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 
@@ -2373,6 +2427,18 @@ impl FoliokeyApp {
             Command::SwitchTab(idx) => self.switch_to_tab(idx),
             Command::ToggleSplit => self.toggle_split(),
             Command::ToggleSyncScroll => self.toggle_sync_scroll(),
+            Command::FocusLeftPane => {
+                if self.split_pane.is_some() {
+                    self.split_focused = false;
+                    self.status = "focus: left pane".to_string();
+                }
+            }
+            Command::FocusRightPane => {
+                if self.split_pane.is_some() {
+                    self.split_focused = true;
+                    self.status = "focus: right pane".to_string();
+                }
+            }
             Command::Help => self.show_help = !self.show_help,
             Command::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
@@ -2435,20 +2501,40 @@ impl FoliokeyApp {
                 self.clamp_scroll();
             }
             Command::HalfPageDown => {
-                self.offset_y += self.viewport.y * 0.45 * n as f32;
-                self.clamp_scroll();
+                let dy = self.viewport.y * 0.45 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::HalfPageUp => {
-                self.offset_y -= self.viewport.y * 0.45 * n as f32;
-                self.clamp_scroll();
+                let dy = -self.viewport.y * 0.45 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::ScrollDown => {
-                self.offset_y += 48.0 * n as f32;
-                self.clamp_scroll();
+                let dy = 48.0 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::ScrollUp => {
-                self.offset_y -= 48.0 * n as f32;
-                self.clamp_scroll();
+                let dy = -48.0 * n as f32;
+                if self.split_focused && self.split_pane.is_some() {
+                    self.scroll_split(dy);
+                } else {
+                    self.offset_y += dy;
+                    self.clamp_scroll();
+                }
             }
             Command::NextPage => {
                 let (p, _, _) = self.current_position();
@@ -4495,6 +4581,15 @@ impl FoliokeyApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
+            if self.split_pane.is_some() && !self.split_focused && !self.presentation {
+                let focus_color = egui::Color32::from_rgba_unmultiplied(245, 210, 75, 220);
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(2.5, focus_color),
+                    egui::StrokeKind::Inside,
+                );
+            }
             self.viewport = rect.size();
             if self.pending_fit_page {
                 self.pending_fit_page = false;
