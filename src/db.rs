@@ -27,6 +27,17 @@ pub struct DocRecord {
 }
 
 #[derive(Clone, Debug)]
+pub struct SessionTab {
+    pub path: String,
+    pub zoom: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub page_layout: String,
+    pub rotation: u16,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct Mark {
     pub symbol: String,
     pub page: i32,
@@ -87,6 +98,17 @@ impl Db {
                 last_access INTEGER NOT NULL DEFAULT 0,
                 page        INTEGER NOT NULL DEFAULT 0,
                 rotation    INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS session_tabs (
+                idx         INTEGER PRIMARY KEY,
+                path        TEXT NOT NULL,
+                zoom        REAL NOT NULL DEFAULT 1.0,
+                offset_x    REAL NOT NULL DEFAULT 0.0,
+                offset_y    REAL NOT NULL DEFAULT 0.0,
+                page_layout TEXT NOT NULL DEFAULT 'single',
+                rotation    INTEGER NOT NULL DEFAULT 0,
+                active      INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS marks (
@@ -277,6 +299,54 @@ impl Db {
             params![id, zoom, offset_x, offset_y, page_layout, Self::now(), page, rotation as i64],
         )?;
         Ok(())
+    }
+
+    pub fn save_session_tabs(&self, tabs: &[SessionTab]) -> Result<()> {
+        self.conn.execute("DELETE FROM session_tabs", [])?;
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO session_tabs(idx,path,zoom,offset_x,offset_y,page_layout,rotation,active)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        )?;
+        for (i, t) in tabs.iter().enumerate() {
+            stmt.execute(params![
+                i as i64,
+                t.path,
+                t.zoom,
+                t.offset_x,
+                t.offset_y,
+                t.page_layout,
+                t.rotation as i64,
+                if t.active { 1i64 } else { 0i64 },
+            ])?;
+        }
+        Ok(())
+    }
+
+    pub fn load_session_tabs(&self) -> Result<(Vec<SessionTab>, usize)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path,zoom,offset_x,offset_y,page_layout,rotation,active FROM session_tabs ORDER BY idx ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SessionTab {
+                path: r.get(0)?,
+                zoom: r.get(1)?,
+                offset_x: r.get(2)?,
+                offset_y: r.get(3)?,
+                page_layout: r.get(4)?,
+                rotation: r.get::<_, i64>(5).unwrap_or(0) as u16,
+                active: r.get::<_, i64>(6).unwrap_or(0) != 0,
+            })
+        })?;
+        let mut tabs = Vec::new();
+        let mut active_idx = 0;
+        for r in rows {
+            let t = r?;
+            if t.active {
+                active_idx = tabs.len();
+            }
+            tabs.push(t);
+        }
+        Ok((tabs, active_idx))
     }
 
     pub fn set_mark(

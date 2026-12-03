@@ -611,6 +611,57 @@ impl Default for TabState {
     }
 }
 
+struct SplitPane {
+    doc: PdfDocument,
+    path: PathBuf,
+    title: String,
+    zoom: f32,
+    offset_y: f32,
+    page_tops: Vec<f32>,
+    page_sizes: Vec<(f32, f32)>,
+    total_height: f32,
+    textures: HashMap<(usize, u32), egui::TextureHandle>,
+}
+
+impl SplitPane {
+    fn open(path: &Path, viewport_w: f32) -> Result<Self> {
+        let doc = PdfDocument::open(path)?;
+        let title = title_from_path(path);
+        let mut pane = Self {
+            doc,
+            path: path.to_path_buf(),
+            title,
+            zoom: 1.0,
+            offset_y: 0.0,
+            page_tops: Vec::new(),
+            page_sizes: Vec::new(),
+            total_height: 0.0,
+            textures: HashMap::new(),
+        };
+        if viewport_w > 40.0 {
+            let (w, _) = pane.doc.page_size(0);
+            pane.zoom = ((viewport_w - 24.0) / w.max(1.0)).clamp(0.25, 8.0);
+        }
+        pane.rebuild_layout();
+        Ok(pane)
+    }
+
+    fn rebuild_layout(&mut self) {
+        self.page_tops.clear();
+        self.page_sizes.clear();
+        let mut y = 0.0_f32;
+        for p in 0..self.doc.page_count {
+            let (w, h) = self.doc.page_size(p);
+            let sw = w * self.zoom;
+            let sh = h * self.zoom;
+            self.page_tops.push(y);
+            self.page_sizes.push((sw, sh));
+            y += sh + 12.0;
+        }
+        self.total_height = y.max(1.0);
+    }
+}
+
 pub struct FoliokeyApp {
     keymap: Keymap,
     db: Db,
@@ -713,6 +764,9 @@ pub struct FoliokeyApp {
     last_save: Instant,
     tabs: Vec<TabState>,
     active_tab: usize,
+    closed_tabs: Vec<TabState>,
+    split_pane: Option<SplitPane>,
+    sync_scroll: bool,
 }
 
 impl FoliokeyApp {
@@ -801,6 +855,9 @@ impl FoliokeyApp {
             last_save: Instant::now(),
             tabs: vec![TabState::default()],
             active_tab: 0,
+            closed_tabs: Vec::new(),
+            split_pane: None,
+            sync_scroll: true,
         };
         if let Some(path) = initial_file {
             match app.open_document(&path) {
@@ -811,12 +868,36 @@ impl FoliokeyApp {
                 Ok(false) => {} // password prompt is already showing
                 Err(e) => app.status = format!("open failed: {e}"),
             }
-        } else if let Some(recent) = app.db.recent(1)?.into_iter().next() {
-            let path = PathBuf::from(&recent.path);
-            if path.exists() && app.open_document(&path)? {
-                let entry = app.current_entry();
-                app.push_history(entry);
-                app.status = format!("Restored {}", recent.title);
+        } else {
+            let (session_tabs, active_idx) = app.db.load_session_tabs().unwrap_or_default();
+            let restored: Vec<TabState> = session_tabs
+                .into_iter()
+                .filter(|t| Path::new(&t.path).exists())
+                .map(|t| {
+                    let path = PathBuf::from(&t.path);
+                    TabState {
+                        title: title_from_path(&path),
+                        doc_path: Some(path),
+                        zoom: (t.zoom as f32).clamp(0.25, 8.0),
+                        offset_x: t.offset_x as f32,
+                        offset_y: t.offset_y as f32,
+                        page_layout: PageLayout::from_storage(&t.page_layout),
+                        rotation: normalize_rotation(t.rotation),
+                    }
+                })
+                .collect();
+            if !restored.is_empty() {
+                app.tabs = restored;
+                app.active_tab = active_idx.min(app.tabs.len() - 1);
+                app.load_tab(app.active_tab);
+                app.status = format!("Restored {} tab(s)", app.tabs.len());
+            } else if let Some(recent) = app.db.recent(1)?.into_iter().next() {
+                let path = PathBuf::from(&recent.path);
+                if path.exists() && app.open_document(&path)? {
+                    let entry = app.current_entry();
+                    app.push_history(entry);
+                    app.status = format!("Restored {}", recent.title);
+                }
             }
         }
         app.save_active_tab();
@@ -1626,6 +1707,24 @@ impl FoliokeyApp {
             ) {
                 log::warn!("could not save position: {e:#}");
             }
+            self.save_active_tab();
+            let session_tabs: Vec<crate::db::SessionTab> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    t.doc_path.as_ref().map(|p| crate::db::SessionTab {
+                        path: p.to_string_lossy().into_owned(),
+                        zoom: t.zoom as f64,
+                        offset_x: t.offset_x as f64,
+                        offset_y: t.offset_y as f64,
+                        page_layout: t.page_layout.storage_name().to_string(),
+                        rotation: t.rotation,
+                        active: i == self.active_tab,
+                    })
+                })
+                .collect();
+            let _ = self.db.save_session_tabs(&session_tabs);
             self.last_save = Instant::now();
         }
     }
@@ -1715,15 +1814,47 @@ impl FoliokeyApp {
     }
 
     fn close_tab(&mut self, quit: &mut bool) {
+        self.close_tab_at(self.active_tab, quit);
+    }
+
+    fn close_tab_at(&mut self, index: usize, quit: &mut bool) {
         if self.tabs.len() <= 1 {
             *quit = true;
             return;
         }
-        self.persist();
-        self.tabs.remove(self.active_tab);
-        if self.active_tab >= self.tabs.len() {
-            self.active_tab = self.tabs.len() - 1;
+        if index >= self.tabs.len() {
+            return;
         }
+        if index == self.active_tab {
+            self.persist();
+            self.save_active_tab();
+        }
+        let removed = self.tabs.remove(index);
+        if removed.doc_path.is_some() {
+            self.closed_tabs.push(removed);
+            if self.closed_tabs.len() > 20 {
+                self.closed_tabs.remove(0);
+            }
+        }
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        } else if index == self.active_tab {
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+            self.load_tab(self.active_tab);
+        }
+    }
+
+    fn reopen_tab(&mut self) {
+        let Some(tab) = self.closed_tabs.pop() else {
+            self.status = "no closed tab to reopen".to_string();
+            return;
+        };
+        self.persist();
+        self.save_active_tab();
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
         self.load_tab(self.active_tab);
     }
 
@@ -1757,6 +1888,134 @@ impl FoliokeyApp {
         }
         self.tabs.swap(self.active_tab, self.active_tab + 1);
         self.active_tab += 1;
+    }
+
+    fn toggle_split(&mut self) {
+        if self.split_pane.is_some() {
+            self.split_pane = None;
+            self.status = "split closed".to_string();
+            return;
+        }
+        let target_path = if self.tabs.len() > 1 {
+            let other = (self.active_tab + 1) % self.tabs.len();
+            self.tabs[other]
+                .doc_path
+                .clone()
+                .or_else(|| self.doc_path.clone())
+        } else {
+            self.doc_path.clone()
+        };
+        let Some(path) = target_path else {
+            self.status = "open a document first".to_string();
+            return;
+        };
+        let half_w = (self.viewport.x * 0.5).max(200.0);
+        match SplitPane::open(&path, half_w) {
+            Ok(mut pane) => {
+                pane.offset_y = self.offset_y.min(pane.total_height);
+                self.status = format!("split: {}", pane.title);
+                self.split_pane = Some(pane);
+            }
+            Err(e) => self.status = format!("split failed: {e}"),
+        }
+    }
+
+    fn toggle_sync_scroll(&mut self) {
+        self.sync_scroll = !self.sync_scroll;
+        self.status = if self.sync_scroll {
+            "sync scroll: on".to_string()
+        } else {
+            "sync scroll: off".to_string()
+        };
+    }
+
+    fn draw_split_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut close_split = false;
+        let mut toggle_sync = false;
+        let mut delta_y = 0.0_f32;
+        let dark_mode = self.dark_mode;
+        let sync_on = self.sync_scroll;
+        let Some(pane) = self.split_pane.as_mut() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(&pane.title).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").clicked() {
+                    close_split = true;
+                }
+                let sync_label = if sync_on { "sync: on" } else { "sync: off" };
+                if ui.small_button(sync_label).clicked() {
+                    toggle_sync = true;
+                }
+            });
+        });
+        ui.separator();
+
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, egui::Sense::hover());
+        if response.hovered() {
+            let wheel_y = ctx.input(|i| i.smooth_scroll_delta.y);
+            if wheel_y.abs() > 0.0 {
+                delta_y = -wheel_y;
+                pane.offset_y = (pane.offset_y + delta_y).clamp(0.0, pane.total_height);
+            }
+        }
+
+        let ppp = ctx.pixels_per_point();
+        let render_scale = (pane.zoom * ppp).clamp(0.25, 4.0);
+        let scale_key = (render_scale * 100.0).round() as u32;
+        let painter = ui.painter_at(rect);
+        let view_top = pane.offset_y;
+        let view_bot = pane.offset_y + rect.height();
+
+        for p in 0..pane.doc.page_count {
+            let top = pane.page_tops[p];
+            let (pw, ph) = pane.page_sizes[p];
+            if top + ph < view_top || top > view_bot {
+                continue;
+            }
+            let x = rect.left() + ((rect.width() - pw) * 0.5).max(0.0);
+            let y = rect.top() + (top - view_top);
+            let page_rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(pw, ph));
+
+            let key = (p, scale_key);
+            if !pane.textures.contains_key(&key) {
+                if let Ok((rgba, w, h)) =
+                    pane.doc
+                        .render_rgba_with_rotation(p, render_scale, 0)
+                {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    let tex = ctx.load_texture(
+                        format!("split-{}-{p}-{scale_key}", pane.title),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    pane.textures.insert(key, tex);
+                }
+            }
+            if let Some(tex) = pane.textures.get(&key) {
+                painter.image(
+                    tex.id(),
+                    page_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+
+        if close_split {
+            self.split_pane = None;
+            self.status = "split closed".to_string();
+        } else if toggle_sync {
+            self.toggle_sync_scroll();
+        } else if delta_y.abs() > 0.0 && self.sync_scroll {
+            self.offset_y = (self.offset_y + delta_y).max(0.0);
+            self.clamp_scroll();
+        }
     }
 
     // ---------------------------------------------------------------- input
@@ -2106,11 +2365,14 @@ impl FoliokeyApp {
             Command::Quit => *quit = true,
             Command::NewTab => self.new_tab(),
             Command::CloseTab => self.close_tab(quit),
+            Command::ReopenTab => self.reopen_tab(),
             Command::PrevTab => self.prev_tab(),
             Command::NextTab => self.next_tab(),
             Command::SwapTabPrev => self.swap_tab_prev(),
             Command::SwapTabNext => self.swap_tab_next(),
             Command::SwitchTab(idx) => self.switch_to_tab(idx),
+            Command::ToggleSplit => self.toggle_split(),
+            Command::ToggleSyncScroll => self.toggle_sync_scroll(),
             Command::Help => self.show_help = !self.show_help,
             Command::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
@@ -4161,6 +4423,7 @@ impl FoliokeyApp {
 
         if self.tabs.len() > 1 && !self.presentation {
             let mut switch_target = None;
+            let mut close_target = None;
             let mut open_new = false;
             let tab_frame = egui::Frame::new()
                 .fill(self.status_bg())
@@ -4182,8 +4445,15 @@ impl FoliokeyApp {
                             } else {
                                 egui::RichText::new(label).weak()
                             };
-                            if ui.selectable_label(active, text).clicked() {
+                            let resp = ui.selectable_label(active, text);
+                            if resp.clicked() {
                                 switch_target = Some(i);
+                            }
+                            if resp.middle_clicked() {
+                                close_target = Some(i);
+                            }
+                            if ui.small_button("×").clicked() {
+                                close_target = Some(i);
                             }
                         }
                         if ui.small_button("+").clicked() {
@@ -4191,7 +4461,10 @@ impl FoliokeyApp {
                         }
                     });
                 });
-            if let Some(i) = switch_target {
+            if let Some(i) = close_target {
+                let mut dummy_quit = false;
+                self.close_tab_at(i, &mut dummy_quit);
+            } else if let Some(i) = switch_target {
                 self.switch_to_tab(i);
             } else if open_new {
                 self.new_tab();
@@ -4210,6 +4483,16 @@ impl FoliokeyApp {
         } else {
             self.sidebar_rect = None;
         }
+        if self.split_pane.is_some() && !self.presentation {
+            let half_w = (ui.available_width() * 0.5).max(240.0);
+            let split_frame = egui::Frame::new().fill(self.status_bg()).inner_margin(4.0);
+            egui::Panel::right("foliokey-split-pane")
+                .default_size(half_w)
+                .min_size(200.0)
+                .frame(split_frame)
+                .show(ui, |ui| self.draw_split_pane(ui, &ctx));
+        }
+
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
             self.viewport = rect.size();
