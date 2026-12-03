@@ -689,7 +689,7 @@ mod tests {
             Some((Command::NewTab, 1))
         );
         assert_eq!(
-            map.handle(stroke(Key::C, true, false), 0),
+            map.handle(stroke(Key::W, true, false), 0),
             Some((Command::CloseTab, 1))
         );
         assert_eq!(

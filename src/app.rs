@@ -1799,12 +1799,11 @@ impl FoliokeyApp {
                         self.handle_text(text);
                     }
                     egui::Event::Copy => {
-                        self.handle_key(
-                            egui::Key::C,
-                            egui::Modifiers::CTRL,
-                            &mut open_dialog,
-                            &mut quit,
-                        );
+                        if self.prompt.is_none() && !self.selection_text.trim().is_empty() {
+                            self.pending_yank = true;
+                            let words = self.selection_text.trim().split_whitespace().count();
+                            self.status = format!("copied {words} word(s) to clipboard");
+                        }
                     }
                     egui::Event::MouseWheel {
                         delta,
