@@ -6,6 +6,10 @@ description = "A keyboard-first PDF reader that remembers where you were"
 license = "Apache-2.0"
 repository = "https://github.com/no-vici/foliokey"
 
+[lib]
+name = "foliokey"
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 anyhow = "1"
 dirs = "6"
