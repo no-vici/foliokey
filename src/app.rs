@@ -4599,7 +4599,7 @@ impl FoliokeyApp {
         }
 
         #[cfg(target_os = "windows")]
-        self.draw_windows_menu_bar(&ctx);
+        self.draw_windows_menu_bar(ui, &ctx);
 
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
@@ -5633,17 +5633,17 @@ impl FoliokeyApp {
     }
 
     #[cfg(target_os = "windows")]
-    fn draw_windows_menu_bar(&mut self, ctx: &egui::Context) {
+    fn draw_windows_menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.presentation {
             return;
         }
         let mut open_dialog = false;
         let mut quit = false;
-        egui::Panel::top("foliokey-windows-menu-bar").show(ctx, |ui| {
+        egui::Panel::top("foliokey-windows-menu-bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open... (o)").clicked() {
-                        self.execute(Command::Open, 1, &mut open_dialog, &mut quit);
+                        open_dialog = true;
                         ui.close();
                     }
                     if ui.button("Open Recent (O)").clicked() {
@@ -5715,7 +5715,7 @@ impl FoliokeyApp {
             });
         });
         if open_dialog {
-            self.open_file_dialog();
+            self.open_dialog = true;
         }
         if quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
