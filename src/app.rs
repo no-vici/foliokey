@@ -5637,81 +5637,89 @@ impl FoliokeyApp {
         if self.presentation {
             return;
         }
-        egui::TopBottomPanel::top("foliokey-windows-menu-bar").show(ctx, |ui| {
+        let mut open_dialog = false;
+        let mut quit = false;
+        egui::Panel::top("foliokey-windows-menu-bar").show(ctx, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open... (o)").clicked() {
-                        self.execute(Command::OpenFile, 1);
+                        self.execute(Command::Open, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Open Recent (O)").clicked() {
-                        self.execute(Command::OpenRecent, 1);
+                        self.execute(Command::OpenRecent, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Save a Copy... (Ctrl+S)").clicked() {
-                        self.execute(Command::SaveCopy, 1);
+                        self.execute(Command::SaveCopy, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     ui.separator();
                     if ui.button("Print... (Ctrl+P)").clicked() {
-                        self.execute(Command::Print, 1);
+                        self.execute(Command::Print, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Document Info (i)").clicked() {
-                        self.execute(Command::DocumentInfo, 1);
+                        self.execute(Command::DocumentInfo, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     ui.separator();
                     if ui.button("Quit (q)").clicked() {
-                        self.execute(Command::Quit, 1);
+                        self.execute(Command::Quit, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                 });
 
                 ui.menu_button("View", |ui| {
                     if ui.button("Zoom In (+)").clicked() {
-                        self.execute(Command::ZoomIn, 1);
+                        self.execute(Command::ZoomIn, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Zoom Out (-)").clicked() {
-                        self.execute(Command::ZoomOut, 1);
+                        self.execute(Command::ZoomOut, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Fit Width (F9)").clicked() {
-                        self.execute(Command::FitWidth, 1);
+                        self.execute(Command::FitWidth, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Fit Page (F12)").clicked() {
-                        self.execute(Command::FitPage, 1);
+                        self.execute(Command::FitPage, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     ui.separator();
                     if ui.button("Toggle Dark Mode (F8)").clicked() {
-                        self.execute(Command::ToggleDarkMode, 1);
+                        self.execute(Command::ToggleDarkMode, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Toggle Fullscreen (F11)").clicked() {
-                        self.execute(Command::ToggleFullscreen, 1);
+                        self.execute(Command::ToggleFullscreen, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("Toggle SplitView (Ctrl+\\)").clicked() {
-                        self.execute(Command::ToggleSplit, 1);
+                        self.execute(Command::ToggleSplit, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                 });
 
                 ui.menu_button("Help", |ui| {
                     if ui.button("Keybindings (?)").clicked() {
-                        self.execute(Command::Help, 1);
+                        self.execute(Command::Help, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                     if ui.button("About foliokey (a)").clicked() {
-                        self.execute(Command::About, 1);
+                        self.execute(Command::About, 1, &mut open_dialog, &mut quit);
                         ui.close();
                     }
                 });
             });
         });
+        if open_dialog {
+            self.open_file_dialog();
+        }
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn draw_help(&mut self, ctx: &egui::Context) {
