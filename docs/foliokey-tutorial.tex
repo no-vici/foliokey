@@ -14,7 +14,17 @@
 \setuphead[title][align=middle]
 \setupitemize[each][indentnext=no]
 
+\setupinteraction[
+  state=start,
+  title={Foliokey Tutorial},
+  subtitle={A keyboard-first PDF reader for people who like Sioyek's muscle memory (Version 0.4.0)},
+  author={Foliokey Contributors},
+  subject={User manual and keyboard shortcut reference for the Foliokey PDF reader},
+  keyword={Foliokey, PDF reader, Sioyek, Rust, egui, keyboard shortcuts, tutorial},
+]
 
+\placebookmarks[section,subsection]
+\setupinteractionscreen[option=bookmark]
 
 % Keycaps follow Sioyek's own TikZ macro. Needs ConTeXt's TikZ module (PGF).
 \usemodule[tikz]
@@ -75,7 +85,7 @@
   \blank[small]
 
   \it{A keyboard-first PDF reader for people who like Sioyek's muscle memory.\\
-  Version 0.3.0}
+  Version 0.4.0}
 \stopalignment
 
 \blank[big]
@@ -98,6 +108,12 @@ x86\_64 tarball and a single macOS universal DMG that runs on both Intel
 Macs and Apple Silicon. On macOS, drag \type{foliokey.app} to Applications;
 on Linux, put the \type{foliokey} binary on your \type{PATH}. Default configs
 are seeded to \type{~/.config/foliokey/} on first run.
+
+On Windows, two archives are provided:
+\startitemize
+  \item \bold{Portable EXE} (\type{windows-x86_64-portable.zip}): extract and run \type{foliokey.exe} directly.
+  \item \bold{Python launcher} (\type{windows-x86_64-python.zip}): for locked-down work machines where standalone \type{.exe} files are blocked, extract the archive and run \type{python run_foliokey.py [file.pdf]}. This loads \type{foliokey.dll} inside the allowed \type{python.exe} process using the standard-library \type{ctypes} module.
+\stopitemize
 
 \section{Basics}
 
@@ -256,8 +272,20 @@ intentionally used for vim-like scrolling instead of moving a visual mark.
   \NC \keystroke{+}, \keystroke{=}, \keystroke{-} \NC Zoom in / out \NC\AR
   \NC \keystroke{F8} / \keystroke{F9} / \keystroke{F10} / \keystroke{F11} / \keystroke{F12} / \keystroke{F5} \NC \setupbodyfont[9pt]{Dark mode / fit / fit no margins / fullscreen / fit page / presentation} \NC\AR
   \NC \keystroke{Ctrl+s} / \keystroke{i} \NC Save a copy of this PDF / Document info (path, size, MD5) \NC\AR
+\stoptable
+
+\page
+
+\starttable[|l|l|]
+  \NC \bf Key \NC \bf Action \NC\AR
+  \NC \keycombo{Ctrl+t} / \keycombo{Ctrl+w} / \keycombo{Ctrl+Shift+t} \NC New / close / reopen tab \NC\AR
+  \NC \keystroke{[} / \keystroke{]} / \keystroke{\{} / \keystroke{\}} \NC Previous / next tab; swap tab left / right \NC\AR
+  \NC \keycombo{Alt+1}--\keycombo{Alt+9} \NC Switch to tab 1--9 \NC\AR
+  \NC \keycombo{Ctrl+\letterbackslash} \NC Toggle SplitView \NC\AR
   \NC \keystroke{:} \NC Command palette \NC\AR
   \NC \keystroke{?} \NC Help \NC\AR
+  \NC \keystroke{i} \NC Document info (metadata, size, MD5) \NC\AR
+  \NC \keystroke{a} \NC About \NC\AR
   \NC \keystroke{q} / \keycombo{Ctrl+q} \NC Quit \NC\AR
 \stoptable
 

@@ -126,6 +126,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         Command::DocumentInfo,
     ),
     (
+        "about",
+        "a · about foliokey, version and repository",
+        Command::About,
+    ),
+    (
         "open_keys_config",
         "palette only · edit keys.config",
         Command::OpenKeysConfig,
@@ -740,6 +745,7 @@ pub struct FoliokeyApp {
     status: String,
     show_help: bool,
     show_document_info: bool,
+    show_about: bool,
     pending_save_copy: bool,
     show_sidebar: bool,
     sidebar_mode: SidebarMode,
@@ -834,6 +840,7 @@ impl FoliokeyApp {
             status: "Press ? for help, o to open a PDF, O for recent documents".to_string(),
             show_help: false,
             show_document_info: false,
+            show_about: false,
             pending_save_copy: false,
             show_sidebar: false,
             sidebar_mode: SidebarMode::Thumbnails,
@@ -2230,6 +2237,14 @@ impl FoliokeyApp {
             }
             return;
         }
+        if self.show_about {
+            self.clear_held();
+            if key == Key::Escape || key == Key::A {
+                self.show_about = false;
+                self.suppress_next_text = true;
+            }
+            return;
+        }
 
         if self.presentation {
             self.clear_held();
@@ -2465,6 +2480,10 @@ impl FoliokeyApp {
             Command::DocumentInfo => {
                 self.suppress_next_text = true;
                 self.show_document_info = !self.show_document_info;
+            }
+            Command::About => {
+                self.suppress_next_text = true;
+                self.show_about = !self.show_about;
             }
             Command::GotoBeginning => {
                 if n > 1 {
@@ -4579,6 +4598,9 @@ impl FoliokeyApp {
                 .show(ui, |ui| self.draw_split_pane(ui, &ctx));
         }
 
+        #[cfg(target_os = "windows")]
+        self.draw_windows_menu_bar(&ctx);
+
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.clip_rect();
             if self.split_pane.is_some() && !self.split_focused && !self.presentation {
@@ -4654,6 +4676,7 @@ impl FoliokeyApp {
         self.draw_help(&ctx);
         self.draw_print_dialog(&ctx);
         self.draw_document_info(&ctx);
+        self.draw_about(&ctx);
         if self.last_save.elapsed().as_secs() > 5 {
             self.persist();
         }
@@ -5499,6 +5522,21 @@ impl FoliokeyApp {
             .as_ref()
             .and_then(|p| checksum(p).ok())
             .unwrap_or_default();
+        let file_size = self
+            .doc_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| {
+                let bytes = m.len();
+                if bytes >= 1024 * 1024 {
+                    format!("{:.2} MB ({bytes} bytes)", bytes as f64 / (1024.0 * 1024.0))
+                } else if bytes >= 1024 {
+                    format!("{:.1} KB ({bytes} bytes)", bytes as f64 / 1024.0)
+                } else {
+                    format!("{bytes} bytes")
+                }
+            })
+            .unwrap_or_default();
         let encryption = if metadata.encryption.is_empty() {
             "none".to_string()
         } else {
@@ -5525,6 +5563,8 @@ impl FoliokeyApp {
                         };
                         row("File", title);
                         row("Path", path);
+                        row("File size", file_size);
+                        row("Format", metadata.format);
                         row("Pages", page_count.to_string());
                         row(
                             "Page size",
@@ -5542,8 +5582,11 @@ impl FoliokeyApp {
                         row("PDF title", metadata.title);
                         row("Author", metadata.author);
                         row("Subject", metadata.subject);
+                        row("Keywords", metadata.keywords);
                         row("Producer", metadata.producer);
                         row("Creator", metadata.creator);
+                        row("Created", metadata.creation_date);
+                        row("Modified", metadata.modification_date);
                     });
                 ui.separator();
                 if ui.button("Close").clicked() {
@@ -5553,6 +5596,122 @@ impl FoliokeyApp {
         if !open || close {
             self.show_document_info = false;
         }
+    }
+
+    fn draw_about(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("About foliokey")
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .default_size(Vec2::new(420.0, 220.0))
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.heading(format!("foliokey v{}", env!("CARGO_PKG_VERSION")));
+                ui.add_space(4.0);
+                ui.label(env!("CARGO_PKG_DESCRIPTION"));
+                ui.add_space(8.0);
+                ui.label(format!("License: {}", env!("CARGO_PKG_LICENSE")));
+                ui.horizontal(|ui| {
+                    ui.label("GitHub:");
+                    let repo = env!("CARGO_PKG_REPOSITORY");
+                    ui.hyperlink_to(repo, repo);
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.show_about = false;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn draw_windows_menu_bar(&mut self, ctx: &egui::Context) {
+        if self.presentation {
+            return;
+        }
+        egui::TopBottomPanel::top("foliokey-windows-menu-bar").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Open... (o)").clicked() {
+                        self.execute(Command::OpenFile, 1);
+                        ui.close();
+                    }
+                    if ui.button("Open Recent (O)").clicked() {
+                        self.execute(Command::OpenRecent, 1);
+                        ui.close();
+                    }
+                    if ui.button("Save a Copy... (Ctrl+S)").clicked() {
+                        self.execute(Command::SaveCopy, 1);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Print... (Ctrl+P)").clicked() {
+                        self.execute(Command::Print, 1);
+                        ui.close();
+                    }
+                    if ui.button("Document Info (i)").clicked() {
+                        self.execute(Command::DocumentInfo, 1);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Quit (q)").clicked() {
+                        self.execute(Command::Quit, 1);
+                        ui.close();
+                    }
+                });
+
+                ui.menu_button("View", |ui| {
+                    if ui.button("Zoom In (+)").clicked() {
+                        self.execute(Command::ZoomIn, 1);
+                        ui.close();
+                    }
+                    if ui.button("Zoom Out (-)").clicked() {
+                        self.execute(Command::ZoomOut, 1);
+                        ui.close();
+                    }
+                    if ui.button("Fit Width (F9)").clicked() {
+                        self.execute(Command::FitWidth, 1);
+                        ui.close();
+                    }
+                    if ui.button("Fit Page (F12)").clicked() {
+                        self.execute(Command::FitPage, 1);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Toggle Dark Mode (F8)").clicked() {
+                        self.execute(Command::ToggleDarkMode, 1);
+                        ui.close();
+                    }
+                    if ui.button("Toggle Fullscreen (F11)").clicked() {
+                        self.execute(Command::ToggleFullscreen, 1);
+                        ui.close();
+                    }
+                    if ui.button("Toggle SplitView (Ctrl+\\)").clicked() {
+                        self.execute(Command::ToggleSplit, 1);
+                        ui.close();
+                    }
+                });
+
+                ui.menu_button("Help", |ui| {
+                    if ui.button("Keybindings (?)").clicked() {
+                        self.execute(Command::Help, 1);
+                        ui.close();
+                    }
+                    if ui.button("About foliokey (a)").clicked() {
+                        self.execute(Command::About, 1);
+                        ui.close();
+                    }
+                });
+            });
+        });
     }
 
     fn draw_help(&mut self, ctx: &egui::Context) {

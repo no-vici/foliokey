@@ -151,6 +151,8 @@ pub enum Command {
     SaveCopy,
     /// `i` · page size, /Info fields and MD5 of the open document.
     DocumentInfo,
+    /// `a` · about foliokey (version, license, repository).
+    About,
     OpenKeysConfig,
     OpenPrefsConfig,
     Search,
@@ -242,6 +244,7 @@ impl Command {
             "print" => Self::Print,
             "save_copy" => Self::SaveCopy,
             "document_info" => Self::DocumentInfo,
+            "about" => Self::About,
             "open_keys_config" => Self::OpenKeysConfig,
             "open_prefs_config" => Self::OpenPrefsConfig,
             "search" => Self::Search,

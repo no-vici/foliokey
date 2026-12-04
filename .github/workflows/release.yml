@@ -235,9 +235,55 @@ jobs:
           name: foliokey-macos-universal-dmg
           path: ${{ steps.package.outputs.asset }}
 
+  build-windows:
+    name: Build Windows portable and Python packages
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package portable EXE and Python editions
+        id: package
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          $portableAsset = "foliokey-$version-windows-x86_64-portable.zip"
+          $pythonAsset = "foliokey-$version-windows-x86_64-python.zip"
+
+          $portableDir = "dist/portable/foliokey"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "target/release/foliokey.exe" $portableDir
+          Copy-Item "config/keys.config", "config/prefs.config", "README.md", "docs/foliokey-tutorial.pdf" $portableDir
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $portableAsset -Force
+
+          $pythonDir = "dist/python/foliokey"
+          New-Item -ItemType Directory -Force -Path $pythonDir | Out-Null
+          Copy-Item "target/release/foliokey.dll" $pythonDir
+          Copy-Item "scripts/run_foliokey.py" $pythonDir
+          Copy-Item "config/keys.config", "config/prefs.config", "README.md", "docs/foliokey-tutorial.pdf" $pythonDir
+          Compress-Archive -Path "$pythonDir/*" -DestinationPath $pythonAsset -Force
+
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_asset=$portableAsset"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "python_asset=$pythonAsset"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foliokey-windows-x86_64-portable
+          path: ${{ steps.package.outputs.portable_asset }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foliokey-windows-x86_64-python
+          path: ${{ steps.package.outputs.python_asset }}
+
   release:
     name: Publish release assets
-    needs: [build-linux, macos-universal-dmg]
+    needs: [build-linux, macos-universal-dmg, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -250,6 +296,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: foliokey-macos-universal-dmg
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: foliokey-windows-x86_64-portable
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: foliokey-windows-x86_64-python
           path: dist
 
       - name: Create GitHub release
