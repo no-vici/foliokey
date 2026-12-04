@@ -179,34 +179,85 @@ impl PrintDialog {
     }
 
     pub fn cups_printers() -> (Vec<String>, Option<String>) {
-        let mut printers = Vec::new();
-        if let Ok(output) = Command::new("lpstat").arg("-p").output() {
-            if let Ok(text) = String::from_utf8(output.stdout) {
-                for line in text.lines() {
-                    if let Some(rest) = line.strip_prefix("printer ") {
-                        if let Some(name) = rest.split_whitespace().next() {
-                            if !name.is_empty() {
-                                printers.push(name.to_string());
+        #[cfg(target_os = "windows")]
+        {
+            return Self::windows_printers();
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut printers = Vec::new();
+            if let Ok(output) = Command::new("lpstat").arg("-p").output() {
+                if let Ok(text) = String::from_utf8(output.stdout) {
+                    for line in text.lines() {
+                        if let Some(rest) = line.strip_prefix("printer ") {
+                            if let Some(name) = rest.split_whitespace().next() {
+                                if !name.is_empty() {
+                                    printers.push(name.to_string());
+                                }
                             }
                         }
                     }
                 }
             }
+
+            let default = Command::new("lpstat")
+                .arg("-d")
+                .output()
+                .ok()
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .and_then(|text| {
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("system default destination:"))
+                        .map(|name| name.trim().to_string())
+                        .filter(|name| !name.is_empty())
+                });
+
+            Self::sort_printers(&mut printers, &default);
+            (printers, default)
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn windows_printers() -> (Vec<String>, Option<String>) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let mut printers = Vec::new();
+        let mut default = None;
+
+        let ps = "Get-CimInstance Win32_Printer | ForEach-Object { \"$($_.Default)`t$($_.Name)\" }";
+        if let Ok(output) = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if let Ok(text) = String::from_utf8(output.stdout) {
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Some((is_def, name)) = line.split_once('\t') {
+                        let name = name.trim();
+                        if name.is_empty() {
+                            continue;
+                        }
+                        if is_def.eq_ignore_ascii_case("true") {
+                            default = Some(name.to_string());
+                        }
+                        printers.push(name.to_string());
+                    }
+                }
+            }
         }
 
-        let default = Command::new("lpstat")
-            .arg("-d")
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|text| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix("system default destination:"))
-                    .map(|name| name.trim().to_string())
-                    .filter(|name| !name.is_empty())
-            });
+        Self::sort_printers(&mut printers, &default);
+        (printers, default)
+    }
 
-        if let Some(name) = &default {
+    fn sort_printers(printers: &mut Vec<String>, default: &Option<String>) {
+        if let Some(name) = default {
             if !printers.contains(name) {
                 printers.insert(0, name.clone());
             } else {
@@ -216,7 +267,6 @@ impl PrintDialog {
             printers.sort();
         }
         printers.dedup();
-        (printers, default)
     }
 
     /// Translate the dialog options into an `lp` invocation. Sending the
@@ -302,28 +352,48 @@ impl PrintDialog {
             PrintScale::None => {}
         }
 
-        let mut cmd = Command::new("lp");
-        cmd.arg("-n")
-            .arg(self.copies.to_string())
-            .arg("-d")
-            .arg(&printer);
-        if !range.is_empty() {
-            cmd.arg("-P").arg(&range);
-        }
-        for opt in opts {
-            cmd.arg("-o").arg(opt);
-        }
-        cmd.arg(path);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let status = format!(
-            "printing to {} · {} copy(s) · pages {} · {} · {}",
-            printer,
-            self.copies,
-            if range.is_empty() { "all" } else { &range },
-            self.paper.cups().unwrap_or("printer default"),
-            self.sides.cups()
-        );
-        Ok((cmd, status))
+            let escaped_path = path.display().to_string().replace('\'', "''");
+            let escaped_printer = printer.replace('\'', "''");
+            let ps = format!(
+                "Start-Process -FilePath '{escaped_path}' -Verb PrintTo -ArgumentList '\"{escaped_printer}\"' -WindowStyle Hidden"
+            );
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW);
+            let status = format!("printing to {printer} via Windows PrintTo");
+            return Ok((cmd, status));
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut cmd = Command::new("lp");
+            cmd.arg("-n")
+                .arg(self.copies.to_string())
+                .arg("-d")
+                .arg(&printer);
+            if !range.is_empty() {
+                cmd.arg("-P").arg(&range);
+            }
+            for opt in opts {
+                cmd.arg("-o").arg(opt);
+            }
+            cmd.arg(path);
+
+            let status = format!(
+                "printing to {} · {} copy(s) · pages {} · {} · {}",
+                printer,
+                self.copies,
+                if range.is_empty() { "all" } else { &range },
+                self.paper.cups().unwrap_or("printer default"),
+                self.sides.cups()
+            );
+            Ok((cmd, status))
+        }
     }
 
     /// Build and spawn the print job. On success the dialog is closed and the
