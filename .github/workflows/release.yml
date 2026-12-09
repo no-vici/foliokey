@@ -317,3 +317,18 @@ jobs:
           files: dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update Homebrew cask
+        run: |
+          version="${RELEASE_TAG#v}"
+          dmg="dist/foliokey-${version}-macos-universal.dmg"
+          sha=$(sha256sum "$dmg" | awk '{print $1}')
+          sed -i "s/^  version \".*\"/  version \"${version}\"/" Casks/foliokey.rb
+          sed -i "s/^  sha256 .*/  sha256 \"${sha}\"/" Casks/foliokey.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/foliokey.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update Homebrew cask to ${RELEASE_TAG}"
+            git push origin HEAD:main
+          fi

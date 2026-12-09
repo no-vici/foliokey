@@ -1,16 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- Keycap base -->
-  <rect x="16" y="16" width="224" height="224" rx="44" fill="#1E1E24" stroke="#3F3F46" stroke-width="6"/>
-  <!-- Keycap top bevel -->
-  <rect x="34" y="30" width="188" height="184" rx="28" fill="#27272E"/>
-  <!-- Folio page -->
-  <path d="M 76 58 H 148 L 180 90 V 188 C 180 193.5 175.5 198 170 198 H 76 C 70.5 198 66 193.5 66 188 V 68 C 66 62.5 70.5 58 76 58 Z" fill="#F4F4F5"/>
-  <!-- Dog-ear fold -->
-  <path d="M 148 58 V 82 C 148 86.4 151.6 90 156 90 H 180 Z" fill="#D4D4D8"/>
-  <!-- Orange bookmark ribbon -->
-  <path d="M 92 58 H 112 V 104 L 102 96 L 92 104 Z" fill="#FF7828"/>
-  <!-- Text lines and selection accent -->
-  <rect x="84" y="122" width="76" height="10" rx="5" fill="#A1A1AA"/>
-  <rect x="84" y="144" width="60" height="10" rx="5" fill="#60A5FA"/>
-  <rect x="84" y="166" width="68" height="10" rx="5" fill="#A1A1AA"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Outer keycap base (3D bevel) -->
+  <rect x="8" y="8" width="112" height="112" rx="22" fill="#27272a" stroke="#f59e0b" stroke-width="4"/>
+  <!-- Keycap top surface -->
+  <rect x="18" y="14" width="92" height="88" rx="14" fill="#18181b" stroke="#52525b" stroke-width="2.5"/>
+  <!-- Open book / folio -->
+  <path d="M64 36c-8-5-18-6-28-4v46c10-2 20-1 28 4 8-5 18-6 28-4V32c-10-2-20-1-28 4z" fill="none" stroke="#e4e4e7" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Spine -->
+  <line x1="64" y1="36" x2="64" y2="82" stroke="#e4e4e7" stroke-width="3" stroke-linecap="round"/>
+  <!-- Bookmark ribbon -->
+  <path d="M74 33v22l5-4 5 4V32" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Subtle page lines -->
+  <line x1="42" y1="48" x2="56" y2="48" stroke="#a1a1aa" stroke-width="3" stroke-linecap="round"/>
+  <line x1="42" y1="58" x2="56" y2="58" stroke="#a1a1aa" stroke-width="3" stroke-linecap="round"/>
+  <!-- Subtle keycap label -->
+  <text x="64" y="114" text-anchor="middle" font-family="monospace, sans-serif" font-size="11" font-weight="bold" fill="#f59e0b" letter-spacing="1.5">FOLIO</text>
 </svg>

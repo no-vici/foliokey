@@ -1,6 +1,6 @@
 # Maintainer: foliokey user
 pkgname=foliokey
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Keyboard-first PDF reader with vim-like navigation, marks, bookmarks and highlights'
 arch=('x86_64')
