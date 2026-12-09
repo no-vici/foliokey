@@ -1,8 +1,8 @@
-# foliokey
+<p align="center">
+  <img src="assets/foliokey.svg" width="96" alt="foliokey logo">
+</p>
 
-<div align="center">
-  <img src="assets/foliokey.png" alt="foliokey logo" width="180">
-</div>
+# foliokey
 
 A keyboard-first PDF reader that remembers where you were.
 
