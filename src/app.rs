@@ -722,6 +722,7 @@ pub struct FoliokeyApp {
     prompt: Option<Prompt>,
     selector: Option<Selector>,
     selector_delete_pending: bool,
+    selector_scroll_to_selected: bool,
     print_dialog: PrintDialog,
     search: SearchState,
     highlights: Vec<Highlight>,
@@ -821,6 +822,7 @@ impl FoliokeyApp {
             prompt: None,
             selector: None,
             selector_delete_pending: false,
+            selector_scroll_to_selected: false,
             print_dialog: PrintDialog::default(),
             search: SearchState::default(),
             highlights: Vec::new(),
@@ -2351,13 +2353,19 @@ impl FoliokeyApp {
                     if let Some(s) = &mut self.selector {
                         if !s.order.is_empty() {
                             s.selected = (s.selected + 1) % s.order.len();
+                            self.selector_scroll_to_selected = true;
                         }
                     }
                 }
                 Key::ArrowUp => {
                     if let Some(s) = &mut self.selector {
                         if !s.order.is_empty() {
-                            s.selected = s.selected.saturating_sub(1);
+                            s.selected = if s.selected == 0 {
+                                s.order.len() - 1
+                            } else {
+                                s.selected - 1
+                            };
+                            self.selector_scroll_to_selected = true;
                         }
                     }
                 }
@@ -5425,6 +5433,7 @@ impl FoliokeyApp {
     }
 
     fn draw_selectors(&mut self, ctx: &egui::Context, open_dialog: &mut bool, quit: &mut bool) {
+        let scroll_to_selected = std::mem::take(&mut self.selector_scroll_to_selected);
         let Some(sel) = &self.selector else { return };
         let title = sel.title.clone();
         let query = sel.query.clone();
@@ -5461,16 +5470,19 @@ impl FoliokeyApp {
                 });
                 ui.label(egui::RichText::new(hint).small().weak());
                 ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (row, label) in labels.iter().enumerate() {
-                        if ui
-                            .selectable_label(row == selected, label.clone())
-                            .clicked()
-                        {
-                            clicked_row = Some(row);
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        for (row, label) in labels.iter().enumerate() {
+                            let resp = ui.selectable_label(row == selected, label.clone());
+                            if row == selected && scroll_to_selected {
+                                resp.scroll_to_me(None);
+                            }
+                            if resp.clicked() {
+                                clicked_row = Some(row);
+                            }
                         }
-                    }
-                });
+                    });
             });
 
         if let Some(row) = clicked_row {
