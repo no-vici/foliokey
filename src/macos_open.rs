@@ -1,90 +1,109 @@
 //! Handle Finder "Open with" / double-click file events on macOS.
 //!
 //! winit 0.30 only forwards drag-and-drop as `DroppedFile`; it does not
-//! implement `application:openFiles:` on its `NSApplicationDelegate`. We add
-//! that selector to the existing delegate instead of replacing it, so winit's
-//! own event handling stays untouched. Paths are queued and drained by the
-//! app on the next frame.
+//! implement `application:openFiles:` on its `NSApplicationDelegate`. Moreover,
+//! `eframe::run_native` only invokes `app_creator` after `applicationDidFinishLaunching:`,
+//! which is too late for cold-start double-clicks from Finder.
+//!
+//! Registering a `kAEOpenDocuments` (`'odoc'`) handler on `NSAppleEventManager`
+//! before `eframe::run_native` ensures macOS delivers both cold-start and
+//! warm-start Finder open events.
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::ffi::CStr;
     use std::path::PathBuf;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::OnceLock;
 
-    use objc2::ffi::class_addMethod;
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{msg_send, sel, MainThreadMarker};
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::{NSArray, NSString};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, NSObject};
+    use objc2::{define_class, msg_send, sel, MainThreadMarker};
+    use objc2_foundation::NSString;
 
     static OPEN_TX: OnceLock<Sender<PathBuf>> = OnceLock::new();
 
-    /// Signature: `void application:(NSApplication *)app openFiles:(NSArray<NSString *> *)files`
-    unsafe extern "C-unwind" fn handle_open_files(
-        _this: *mut AnyObject,
-        _cmd: Sel,
-        app: *mut AnyObject,
-        filenames: *mut AnyObject,
-    ) {
-        if !filenames.is_null() {
-            let array: &NSArray<NSString> = &*(filenames as *const NSArray<NSString>);
-            for i in 0..array.count() {
-                let path = PathBuf::from(array.objectAtIndex(i).to_string());
-                if path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-                {
-                    if let Some(tx) = OPEN_TX.get() {
-                        let _ = tx.send(path);
+    const K_CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
+    const K_AE_OPEN_DOCUMENTS: u32 = u32::from_be_bytes(*b"odoc");
+    const KEY_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "FoliokeyAppleEventHandler"]
+        struct AppleEventHandler;
+
+        impl AppleEventHandler {
+            #[unsafe(method(handleOpenDocumentsEvent:withReplyEvent:))]
+            unsafe fn handle_open_documents(
+                &self,
+                event: *mut AnyObject,
+                _reply: *mut AnyObject,
+            ) {
+                if event.is_null() {
+                    return;
+                }
+                let list: *mut AnyObject =
+                    msg_send![event, paramDescriptorForKeyword: KEY_DIRECT_OBJECT];
+                if list.is_null() {
+                    return;
+                }
+                let count: isize = msg_send![list, numberOfItems];
+                for i in 1..=count {
+                    let item: *mut AnyObject = msg_send![list, descriptorAtIndex: i];
+                    if item.is_null() {
+                        continue;
+                    }
+                    let file_url: *mut AnyObject = msg_send![item, fileURLValue];
+                    if file_url.is_null() {
+                        continue;
+                    }
+                    let path_ns: *mut NSString = msg_send![file_url, path];
+                    if path_ns.is_null() {
+                        continue;
+                    }
+                    let path = PathBuf::from((*path_ns).to_string());
+                    if path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                    {
+                        if let Some(tx) = OPEN_TX.get() {
+                            let _ = tx.send(path);
+                        }
                     }
                 }
             }
         }
-        // NSApplicationDelegateReplySuccess = 0
-        let _: () = msg_send![app, replyToOpenOrPrint: 0isize];
-    }
+    );
 
-    /// Install `application:openFiles:` on the delegate created by winit and
+    /// Install the `kAEOpenDocuments` handler on `NSAppleEventManager` and
     /// return the receiver that the app drains each frame.
     pub fn install() -> Receiver<PathBuf> {
         let (tx, rx) = mpsc::channel();
         let _ = OPEN_TX.set(tx);
 
-        let Some(mtm) = MainThreadMarker::new() else {
-            log::warn!("macOS openFiles hook skipped: not on the main thread");
+        if MainThreadMarker::new().is_none() {
+            log::warn!("macOS AppleEvent hook skipped: not on the main thread");
             return rx;
-        };
+        }
 
         unsafe {
-            let app = NSApplication::sharedApplication(mtm);
-            let delegate: *mut AnyObject = msg_send![&*app, delegate];
-            if delegate.is_null() {
-                log::warn!("macOS openFiles hook skipped: NSApplication has no delegate yet");
+            let Some(mgr_cls) = AnyClass::get(c"NSAppleEventManager") else {
+                log::warn!("NSAppleEventManager class not found");
+                return rx;
+            };
+            let mgr: *mut AnyObject = msg_send![mgr_cls, sharedAppleEventManager];
+            if mgr.is_null() {
                 return rx;
             }
-            let cls: &AnyClass = (*delegate).class();
-            let selector = sel!(application:openFiles:);
-            let types = CStr::from_bytes_with_nul_unchecked(b"v@:@@\0");
-            let imp: Imp = std::mem::transmute(
-                handle_open_files
-                    as unsafe extern "C-unwind" fn(
-                        *mut AnyObject,
-                        Sel,
-                        *mut AnyObject,
-                        *mut AnyObject,
-                    ),
-            );
-            let added = class_addMethod(
-                cls as *const AnyClass as *mut AnyClass,
-                selector,
-                imp,
-                types.as_ptr(),
-            );
-            if !added.as_bool() {
-                log::debug!("application:openFiles: already implemented by the delegate");
-            }
+            let handler: Retained<AppleEventHandler> =
+                msg_send![AppleEventHandler::class(), new];
+            let handler_ptr = Retained::into_raw(handler);
+            let _: () = msg_send![
+                mgr,
+                setEventHandler: handler_ptr,
+                andSelector: sel!(handleOpenDocumentsEvent:withReplyEvent:),
+                forEventClass: K_CORE_EVENT_CLASS,
+                andEventID: K_AE_OPEN_DOCUMENTS
+            ];
         }
         rx
     }

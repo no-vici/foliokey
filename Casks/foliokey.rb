@@ -8,6 +8,7 @@ cask "foliokey" do
   homepage "https://github.com/no-vici/foliokey"
 
   app "foliokey.app"
+  binary "#{appdir}/foliokey.app/Contents/MacOS/foliokey"
 
   zap trash: [
     "~/Library/Application Support/foliokey",

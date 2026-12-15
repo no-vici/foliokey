@@ -26,11 +26,12 @@ pub fn run(initial_file: Option<PathBuf>) -> Result<()> {
         ..Default::default()
     };
 
+    let external_open_rx = macos_open::install();
+
     eframe::run_native(
         "foliokey",
         options,
         Box::new(move |_cc| {
-            let external_open_rx = macos_open::install();
             Ok(Box::new(FoliokeyApp::new(initial_file, external_open_rx)?))
         }),
     )
