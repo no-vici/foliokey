@@ -17,7 +17,7 @@ mod imp {
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2::{define_class, msg_send, sel, MainThreadMarker};
+    use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker};
     use objc2_foundation::NSString;
 
     static OPEN_TX: OnceLock<Sender<PathBuf>> = OnceLock::new();
