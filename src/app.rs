@@ -753,6 +753,7 @@ pub struct FoliokeyApp {
     /// Rectangle from the previous frame, used to keep wheel events inside the
     /// sidebar from scrolling the document underneath it.
     sidebar_rect: Option<Rect>,
+    split_rect: Option<Rect>,
     open_dialog: bool,
     suppress_next_text: bool,
     held_key: Option<egui::Key>,
@@ -847,6 +848,7 @@ impl FoliokeyApp {
             show_sidebar: false,
             sidebar_mode: SidebarMode::Thumbnails,
             sidebar_rect: None,
+            split_rect: None,
             open_dialog: false,
             suppress_next_text: false,
             held_key: None,
@@ -1526,7 +1528,7 @@ impl FoliokeyApp {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.reload_annotations()?;
-        if self.viewport.x > 0.0 {
+        if saved.is_none() && self.viewport.x > 0.0 {
             self.fit_width();
         }
         self.clamp_scroll();
@@ -1978,6 +1980,7 @@ impl FoliokeyApp {
     }
 
     fn draw_split_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.split_rect = Some(ui.max_rect());
         let mut close_split = false;
         let mut toggle_sync = false;
         let mut delta_y = 0.0_f32;
@@ -2090,6 +2093,11 @@ impl FoliokeyApp {
             ctx.input(|input| input.pointer.latest_pos())
                 .is_some_and(|pos| rect.contains(pos))
         });
+        let pointer_in_split = self.split_pane.is_some()
+            && self.split_rect.is_some_and(|rect| {
+                ctx.input(|input| input.pointer.latest_pos())
+                    .is_some_and(|pos| rect.contains(pos))
+            });
         ctx.input(|input| {
             for event in &input.events {
                 if quit {
@@ -2138,6 +2146,7 @@ impl FoliokeyApp {
                             && self.selector.is_none()
                             && !self.print_dialog.open
                             && !pointer_in_sidebar
+                            && !pointer_in_split
                         {
                             if modifiers.ctrl {
                                 self.set_zoom(self.zoom * 1.15_f32.powf(delta.y * 0.25));
