@@ -1,6 +1,6 @@
 cask "foliokey" do
   version "0.4.0"
-  sha256 "65e16d0b55c5445e292b9951060100d263a442bcfd5dcdec9a020ef52dd40e05"
+  sha256 "2136ef5e4148fb8a54dace4d9e668883f4e1a3fa0090920b6677f77bbfdb7c19"
 
   url "https://github.com/no-vici/foliokey/releases/download/v#{version}/foliokey-#{version}-macos-universal.dmg"
   name "foliokey"
